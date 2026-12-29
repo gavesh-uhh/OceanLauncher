@@ -26,6 +26,13 @@ use super::state::{
 use super::theme::{self, colors};
 use super::{console, options, pages, widgets};
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum IntroPhase {
+    Reveal,
+    FadeOut,
+    Done,
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct SaveEditorDraft {
     pub title: String,
@@ -131,6 +138,7 @@ pub struct OceanApp {
     last_tab: Tab,
     last_blurred: bool,
     started_bg: bool,
+    pub intro_phase: IntroPhase,
 }
 
 impl OceanApp {
@@ -188,6 +196,12 @@ impl OceanApp {
 
         let save_editor_keys_ok =
             ocean_services::save_editor::load_keys(&snapshot.local_root).is_some();
+
+        let intro_phase = if snapshot.settings.reduce_motion() {
+            IntroPhase::Done
+        } else {
+            IntroPhase::Reveal
+        };
 
         let mut app = Self {
             snapshot,
@@ -250,6 +264,7 @@ impl OceanApp {
             last_tab: active_tab,
             last_blurred: false,
             started_bg: false,
+            intro_phase,
         };
         app.reload_saves();
         app
@@ -350,6 +365,11 @@ impl OceanApp {
     }
 
     fn handle_key(&mut self, ev: &KeyDownEvent, _window: &mut Window, cx: &mut Context<Self>) {
+        if self.intro_phase != IntroPhase::Done {
+            self.intro_phase = IntroPhase::Done;
+            cx.notify();
+            return;
+        }
         let key = ev.keystroke.key.as_str();
         let mods = &ev.keystroke.modifiers;
 
@@ -859,12 +879,54 @@ impl OceanApp {
             .into_any_element()
     }
 
+    fn render_github_button(&self, cx: &mut Context<Self>) -> AnyElement {
+        div()
+            .id("github-star-btn")
+            .role(Role::Button)
+            .aria_label("Star OceanLauncher on GitHub")
+            .cursor_pointer()
+            .h(px(28.0))
+            .px(px(12.0))
+            .flex()
+            .items_center()
+            .gap(px(8.0))
+            .bg(rgba(colors::TAB_INACTIVE_BG))
+            .border_1()
+            .border_color(rgba(colors::HAIRLINE))
+            .hover(|s| s.bg(rgba(colors::TAB_INACTIVE_HOVER)))
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.open_github(cx);
+            }))
+            .child(
+                svg()
+                    .path("icons/github.svg")
+                    .size(px(12.0))
+                    .text_color(rgb(colors::INK_WHITE)),
+            )
+            .child(
+                div()
+                    .font_family(theme::display())
+                    .text_size(px(11.5))
+                    .font_weight(FontWeight::BOLD)
+                    .text_color(rgb(colors::INK_WHITE))
+                    .child("STAR ON GITHUB"),
+            )
+            .child(
+                svg()
+                    .path("icons/arrow-up-right.svg")
+                    .size(px(11.0))
+                    .text_color(rgb(colors::INK_SOFT)),
+            )
+            .into_any_element()
+    }
+
     fn render_bottom_bar(&self, cx: &mut Context<Self>) -> AnyElement {
-        // Left: session-dismissable donate banner + subtle status / progress / toast
-        let mut left = div().flex().items_center().gap(px(14.0));
+        // Left: session-dismissable donate banner, GitHub link button, and subtle status / progress / toast
+        let mut left = div().flex().items_center().gap(px(8.0));
         if self.show_donate_banner {
             left = left.child(self.render_donate_banner(cx));
         }
+        left = left.child(self.render_github_button(cx));
         if let Some((_task, detail, pct)) = &self.active_task {
             let pct_txt = pct.map(|p| format!("{p:.0}%  ")).unwrap_or_default();
             left = left.child(
@@ -1051,6 +1113,84 @@ impl OceanApp {
             )
             .into_any_element()
     }
+
+    fn render_intro(&self, cx: &mut Context<Self>) -> AnyElement {
+        let fading_out = self.intro_phase == IntroPhase::FadeOut;
+        let lockup = div()
+            .flex()
+            .flex_col()
+            .items_center()
+            .gap(px(10.0))
+            .child(
+                div()
+                    .font_family(theme::display())
+                    .text_size(px(46.0))
+                    .font_weight(FontWeight::BOLD)
+                    .text_color(rgb(colors::INK_WHITE))
+                    .child("OCEAN")
+                    .with_animation(
+                        "intro-title",
+                        Animation::new(Duration::from_millis(460))
+                            .with_easing(ease_out_quint())
+                            .with_max_fps(60.0),
+                        |el, t| el.mt(px(10.0 * (1.0 - t))).opacity(t),
+                    ),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(10.0))
+                    .font_family(theme::display())
+                    .text_size(px(13.0))
+                    .font_weight(FontWeight::BOLD)
+                    .text_color(rgb(colors::INK_SOFT))
+                    .child("LAUNCHER")
+                    .child(
+                        div()
+                            .font_family(theme::mono())
+                            .text_size(px(11.0))
+                            .text_color(rgb(colors::INK_MUTED))
+                            .child(concat!("v", env!("CARGO_PKG_VERSION"))),
+                    )
+                    .with_animation(
+                        "intro-sub",
+                        Animation::new(Duration::from_millis(520))
+                            .with_easing(ease_out_quint())
+                            .with_max_fps(60.0),
+                        |el, t| el.opacity(t),
+                    ),
+            );
+
+        let overlay = div()
+            .id("startup-intro")
+            .absolute()
+            .inset_0()
+            .cursor_pointer()
+            .bg(rgba(0x12061AF0))
+            .flex()
+            .items_center()
+            .justify_center()
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.intro_phase = IntroPhase::Done;
+                cx.notify();
+            }))
+            .child(lockup);
+
+        if fading_out {
+            overlay
+                .with_animation(
+                    "intro-fadeout",
+                    Animation::new(Duration::from_millis(360))
+                        .with_easing(ease_out_quint())
+                        .with_max_fps(60.0),
+                    |el, t| el.opacity(1.0 - t),
+                )
+                .into_any_element()
+        } else {
+            overlay.into_any_element()
+        }
+    }
 }
 
 impl Render for OceanApp {
@@ -1066,6 +1206,37 @@ impl Render for OceanApp {
             self.check_deps_async(false, cx);
             if self.ports.rows.is_empty() {
                 self.refresh_catalogue(cx);
+            }
+            if self.intro_phase == IntroPhase::Reveal {
+                cx.spawn(async move |this, cx| {
+                    cx.background_executor()
+                        .timer(Duration::from_millis(700))
+                        .await;
+                    let keep = this
+                        .update(cx, |app, cx| {
+                            if app.intro_phase == IntroPhase::Reveal {
+                                app.intro_phase = IntroPhase::FadeOut;
+                                cx.notify();
+                                true
+                            } else {
+                                false
+                            }
+                        })
+                        .unwrap_or(false);
+                    if !keep {
+                        return;
+                    }
+                    cx.background_executor()
+                        .timer(Duration::from_millis(380))
+                        .await;
+                    let _ = this.update(cx, |app, cx| {
+                        if app.intro_phase != IntroPhase::Done {
+                            app.intro_phase = IntroPhase::Done;
+                            cx.notify();
+                        }
+                    });
+                })
+                .detach();
             }
         }
 
@@ -1215,6 +1386,10 @@ impl Render for OceanApp {
 
         if let Some(dialog) = &self.confirm {
             root = root.child(self.render_confirm(dialog, cx));
+        }
+
+        if self.intro_phase != IntroPhase::Done {
+            root = root.child(self.render_intro(cx));
         }
 
         root.track_focus(&self.focus)

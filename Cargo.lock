@@ -3580,7 +3580,7 @@ dependencies = [
 
 [[package]]
 name = "ocean-core"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "serde",
  "serde_json",
@@ -3588,11 +3588,11 @@ dependencies = [
 
 [[package]]
 name = "ocean-platform"
-version = "0.1.0"
+version = "0.1.1"
 
 [[package]]
 name = "ocean-services"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "aes 0.8.4",
  "ctr",
@@ -3611,7 +3611,7 @@ dependencies = [
 
 [[package]]
 name = "oceanlauncher"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "anyhow",
  "gpui",

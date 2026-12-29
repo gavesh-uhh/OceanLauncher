@@ -324,6 +324,13 @@ impl OceanApp {
         }
     }
 
+    pub fn open_github(&mut self, cx: &mut Context<Self>) {
+        match ocean_platform::open_url("https://github.com/gavesh-uhh/OceanLauncher") {
+            Ok(()) => self.show_toast("Opening github.com/gavesh-uhh/OceanLauncher...", true, cx),
+            Err(err) => self.show_toast(err, false, cx),
+        }
+    }
+
     pub fn open_port_folder(&mut self, port_id: &str, cx: &mut Context<Self>) {
         match install::open_port_folder(&self.snapshot.local_root, &self.snapshot.settings, port_id) {
             Ok(msg) => self.show_toast(msg, true, cx),
