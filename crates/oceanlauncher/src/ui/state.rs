@@ -146,11 +146,34 @@ impl PortsSort {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SettingsSection {
+    Presets,
+    Launcher,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SavesSection {
+    Backups,
+    Editor,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SaveEditorField {
+    Title,
+    Cash,
+    Checking,
+    Savings,
+    Health,
+    Armor,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SearchFocus {
     Ports,
     OptionEdit(String),
     SaveName,
+    SaveEditorField(SaveEditorField),
 }
 
 #[derive(Debug, Clone)]

@@ -2351,9 +2351,13 @@ fn json_flag_text(value: &Value) -> Option<String> {
     }
 }
 
+#[cfg(test)]
 fn resolve_flags(recipe: &Recipe, options: &Map<String, Value>) -> Vec<LaunchFlag> {
-    recipe
-        .flags
+    resolve_flags_slice(&recipe.flags, options)
+}
+
+fn resolve_flags_slice(flags: &[FlagSpec], options: &Map<String, Value>) -> Vec<LaunchFlag> {
+    flags
         .iter()
         .map(|flag| resolve_flag(flag, options))
         .collect()
@@ -2369,7 +2373,11 @@ fn resolve_flag(flag: &FlagSpec, options: &Map<String, Value>) -> LaunchFlag {
     let default_text = json_flag_text(&flag.default);
     let checked = match options.get(&key).and_then(json_flag_text) {
         Some(stored) => stored == "1",
-        None => default_text.as_deref() == Some("1"),
+        None => flag
+            .extra
+            .get("isChecked")
+            .and_then(Value::as_bool)
+            .unwrap_or_else(|| default_text.as_deref() == Some("1")),
     };
     let model_value = json_flag_text(&flag.value);
     let stored_value = options
@@ -2381,11 +2389,6 @@ fn resolve_flag(flag: &FlagSpec, options: &Map<String, Value>) -> LaunchFlag {
             if model_value
                 .as_deref()
                 .is_some_and(|value| !value.trim().is_empty())
-                && default_text
-                    .as_deref()
-                    .map(str::trim)
-                    .map(str::is_empty)
-                    .unwrap_or(true)
             {
                 model_value
             } else {
@@ -2569,11 +2572,30 @@ fn launch_extra_args(prefs: &crate::store::PortPrefs, recipe: &Recipe) -> String
     args.to_owned()
 }
 
+fn env_value<'a>(env: &'a BTreeMap<String, String>, key: &str) -> Option<&'a str> {
+    env.iter()
+        .find(|(existing, _)| existing.eq_ignore_ascii_case(key))
+        .map(|(_, value)| value.as_str())
+}
+
+#[cfg(test)]
 fn launch_env(
     settings: &Settings,
     recipe: &Recipe,
     flags: &[LaunchFlag],
     prefs: &crate::store::PortPrefs,
+) -> BTreeMap<String, String> {
+    let empty = Map::new();
+    launch_env_with_app(settings, recipe, flags, prefs, &empty, Path::new(""))
+}
+
+fn launch_env_with_app(
+    settings: &Settings,
+    recipe: &Recipe,
+    flags: &[LaunchFlag],
+    prefs: &crate::store::PortPrefs,
+    options: &Map<String, Value>,
+    app_dir: &Path,
 ) -> BTreeMap<String, String> {
     let mut env = build_env(flags);
     // Flag environment values that are checked without a value activate with "1".
@@ -2587,6 +2609,25 @@ fn launch_env(
                 .unwrap_or("1");
             env_set(&mut env, &flag.key, value);
         }
+    }
+    // Also honor any enabled env keys present in options.json that weren't in flags.
+    for (key, raw_val) in options {
+        if key.starts_with('-') || key.ends_with(":value") {
+            continue;
+        }
+        let Some(flag_text) = json_flag_text(raw_val) else {
+            continue;
+        };
+        if flag_text != "1" || env_has(&env, key) {
+            continue;
+        }
+        let val = options
+            .get(&format!("{key}:value"))
+            .and_then(json_flag_text)
+            .map(|s| s.trim().to_owned())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| "1".to_owned());
+        env_set(&mut env, key, &val);
     }
     for (key, value) in &prefs.env {
         env_set(&mut env, key, value);
@@ -2625,6 +2666,52 @@ fn launch_env(
         let _ = fs::create_dir_all(&cache);
         env_set(&mut env, "LARP_CACHE_DIR", &cache);
     }
+
+    // Auto-detect runtime DLL folders inside app_dir for LARP/VODKA ports when not disabled.
+    let is_larp_port = flags.iter().any(|f| {
+        f.key.to_ascii_uppercase().starts_with("LARP_")
+            || f.key.to_ascii_uppercase().starts_with("VODKA_")
+    }) || env_has(&env, "LARP_UPSCALER")
+        || env_has(&env, "LARP_FRAME_GENERATOR");
+    if is_larp_port && !app_dir.as_os_str().is_empty() && app_dir.is_dir() {
+        let explicitly_off = |key: &str| {
+            options
+                .get(key)
+                .and_then(json_flag_text)
+                .is_some_and(|v| v == "0")
+        };
+        let needs_path = |env: &BTreeMap<String, String>, key: &str| {
+            !explicitly_off(key)
+                && match env_value(env, key) {
+                    None => true,
+                    Some(existing) => !Path::new(existing).exists(),
+                }
+        };
+        let dlss_dir = app_dir.join("dlss");
+        if needs_path(&env, "LARP_DLSS_PATH") && dlss_dir.join("nvngx_dlss.dll").is_file() {
+            env_set(&mut env, "LARP_DLSS_PATH", &dlss_dir.to_string_lossy());
+        }
+        let fsr_dir = app_dir.join("fsr");
+        if needs_path(&env, "LARP_FSR_PATH")
+            && fsr_dir.join("amd_fidelityfx_loader_dx12.dll").is_file()
+        {
+            env_set(&mut env, "LARP_FSR_PATH", &fsr_dir.to_string_lossy());
+        }
+        let xess_dir = app_dir.join("xess");
+        if needs_path(&env, "LARP_XESS_PATH") && xess_dir.join("libxess.dll").is_file() {
+            env_set(&mut env, "LARP_XESS_PATH", &xess_dir.to_string_lossy());
+        }
+        let sl_dir = app_dir.join("streamline");
+        if needs_path(&env, "LARP_STREAMLINE_DIR") && sl_dir.is_dir() {
+            env_set(&mut env, "LARP_STREAMLINE_DIR", &sl_dir.to_string_lossy());
+        }
+    }
+
+    // VODKA rejects numeric LARP_REFLEX=1 ("is not a value this option takes"); normalize to boost.
+    if env_value(&env, "LARP_REFLEX") == Some("1") {
+        env_set(&mut env, "LARP_REFLEX", "boost");
+    }
+
     env
 }
 
@@ -2887,9 +2974,11 @@ pub fn launch(
         }
     }
 
+    let app_dir_path = crate::store::app_dir(local_root, settings, id);
     let prefs = crate::store::load_prefs(local_root, settings, id);
     let options = crate::store::load_options(local_root, settings, id);
-    let flags = resolve_flags(&recipe, &options);
+    let effective = crate::store::effective_flags(local_root, settings, id, Some(&recipe));
+    let flags = resolve_flags_slice(&effective, &options);
     let mut args = build_args(&recipe, &flags, &game_dir, game_exe_text.as_deref())?;
     let preset = active_preset(&prefs, &recipe);
     if let Some(preset) = &preset
@@ -2906,7 +2995,7 @@ pub fn launch(
         };
     }
 
-    let env = launch_env(settings, &recipe, &flags, &prefs);
+    let env = launch_env_with_app(settings, &recipe, &flags, &prefs, &options, &app_dir_path);
 
     sync_shared_saves(local_root, settings, catalog, id, false, |line| {
         progress.log(line);
@@ -2943,6 +3032,19 @@ pub fn launch(
             format!(" {args}")
         }
     );
+    let env_summary: Vec<String> = env
+        .iter()
+        .filter(|(k, _)| {
+            let up = k.to_ascii_uppercase();
+            up.starts_with("VODKA_") || up.starts_with("LARP_")
+        })
+        .map(|(k, v)| format!("{k}={v}"))
+        .collect();
+    if !env_summary.is_empty() {
+        let line = format!("Env: {}", env_summary.join(", "));
+        let _ = writeln!(log_file, "{line}");
+        progress.log(line);
+    }
 
     // Always live while a port runs: the console reads it even when reports are off.
     let rig = crate::score::detect_rig(settings.string("gpuAdapter"));
@@ -4083,5 +4185,69 @@ mod tests {
         assert!(script.contains("larp-launcher.exe"));
         assert!(script.contains("--play"));
         assert!(!script.contains("bin\\launch.ps1"));
+    }
+
+    #[test]
+    fn launch_env_honors_is_checked_autodetects_dlls_and_fixes_reflex() {
+        let root = std::env::temp_dir().join(format!(
+            "ocean-env-test-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let dlss = root.join("dlss");
+        let fsr = root.join("fsr");
+        let sl = root.join("streamline");
+        fs::create_dir_all(&dlss).unwrap();
+        fs::create_dir_all(&fsr).unwrap();
+        fs::create_dir_all(&sl).unwrap();
+        fs::write(dlss.join("nvngx_dlss.dll"), b"dll").unwrap();
+        fs::write(fsr.join("amd_fidelityfx_loader_dx12.dll"), b"dll").unwrap();
+
+        let mut extra = Map::new();
+        extra.insert("isChecked".to_owned(), Value::Bool(true));
+        let flags_spec = vec![
+            FlagSpec {
+                key: "LARP_FRAME_RATE".to_owned(),
+                kind: "Env".to_owned(),
+                value: Value::String("30".to_owned()),
+                extra: extra.clone(),
+                ..FlagSpec::default()
+            },
+            FlagSpec {
+                key: "LARP_REFLEX".to_owned(),
+                kind: "Env".to_owned(),
+                value: Value::String("1".to_owned()),
+                default: Value::String("1".to_owned()),
+                ..FlagSpec::default()
+            },
+        ];
+        let options = Map::new();
+        let resolved = resolve_flags_slice(&flags_spec, &options);
+        let env = launch_env_with_app(
+            &Settings::empty(),
+            &Recipe::default(),
+            &resolved,
+            &crate::store::PortPrefs::default(),
+            &options,
+            &root,
+        );
+        assert_eq!(env.get("LARP_FRAME_RATE").map(String::as_str), Some("30"));
+        assert_eq!(env.get("LARP_REFLEX").map(String::as_str), Some("boost"));
+        assert_eq!(
+            env.get("LARP_DLSS_PATH").map(String::as_str),
+            Some(dlss.to_string_lossy().as_ref())
+        );
+        assert_eq!(
+            env.get("LARP_FSR_PATH").map(String::as_str),
+            Some(fsr.to_string_lossy().as_ref())
+        );
+        assert_eq!(
+            env.get("LARP_STREAMLINE_DIR").map(String::as_str),
+            Some(sl.to_string_lossy().as_ref())
+        );
+
+        let _ = fs::remove_dir_all(&root);
     }
 }

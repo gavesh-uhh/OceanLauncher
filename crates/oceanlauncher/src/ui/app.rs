@@ -20,10 +20,40 @@ use ocean_services::startup::StartupSnapshot;
 use super::assets;
 use super::options::OptionsState;
 use super::state::{
-    ConfirmAction, ConfirmDialog, PortsFilter, PortsSort, SearchFocus, Tab, Toast,
+    ConfirmAction, ConfirmDialog, PortsFilter, PortsSort, SaveEditorField, SavesSection,
+    SearchFocus, SettingsSection, Tab, Toast,
 };
 use super::theme::{self, colors};
 use super::{console, options, pages, widgets};
+
+#[derive(Debug, Clone, Default)]
+pub struct SaveEditorDraft {
+    pub title: String,
+    pub cash: String,
+    pub checking: String,
+    pub savings: String,
+    pub health: String,
+    pub armor: String,
+}
+
+impl SaveEditorDraft {
+    pub fn from_editable(ed: &ocean_services::save_editor::EditableSave) -> Self {
+        Self {
+            title: ed.summary.title.clone(),
+            cash: ed.cash.to_string(),
+            checking: ed.checking.to_string(),
+            savings: ed.savings.to_string(),
+            health: ed
+                .health
+                .map(|h| format!("{}", h.round() as i32))
+                .unwrap_or_default(),
+            armor: ed
+                .armor
+                .map(|a| format!("{}", a.round() as i32))
+                .unwrap_or_default(),
+        }
+    }
+}
 
 pub struct OceanApp {
     pub snapshot: StartupSnapshot,
@@ -38,9 +68,25 @@ pub struct OceanApp {
     pub saves_port: Option<String>,
 
     // Per-menu active row indices for keyboard Up/Down & solid white bar highlight
+    pub settings_section: SettingsSection,
     pub settings_row_idx: usize,
+    pub saves_section: SavesSection,
     pub saves_row_idx: usize,
     pub options_row_idx: usize,
+
+    // Native GTA VI Save Editor state
+    pub save_editor_slots: Vec<ocean_services::save_editor::SaveSlotSummary>,
+    pub save_editor_slot_idx: usize,
+    pub save_editor_loaded: Option<ocean_services::save_editor::EditableSave>,
+    pub save_editor_draft: Option<SaveEditorDraft>,
+    pub save_editor_keys_ok: bool,
+    pub save_editor_error: Option<String>,
+    pub save_editor_row_idx: usize,
+    pub save_editor_busy: bool,
+
+    // Tuning presets (built-in + persistent custom preset)
+    pub active_preset_id: String,
+    pub custom_preset: ocean_services::presets::TuningConfig,
 
     pub ports_filter: PortsFilter,
     pub ports_sort: PortsSort,
@@ -66,7 +112,9 @@ pub struct OceanApp {
     pub ports_scroll: ScrollHandle,
     pub sessions_scroll: ScrollHandle,
     pub saves_scroll: ScrollHandle,
+    pub save_editor_scroll: ScrollHandle,
     pub options_scroll: ScrollHandle,
+    pub settings_scroll: ScrollHandle,
 
     pub active_task: Option<(String, String, Option<f64>)>,
     pub port_progress: HashMap<String, f64>,
@@ -126,6 +174,21 @@ impl OceanApp {
         // Always open on the clean full-bleed GTA VI wallpaper front screen.
         let active_tab = Tab::Play;
 
+        let active_preset_id = snapshot
+            .settings
+            .string("activePreset")
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or("ps5_8gb_3x")
+            .to_owned();
+        let custom_preset = ocean_services::presets::load_or_seed_custom(
+            &snapshot.local_root,
+            &snapshot.settings,
+            selected_port.as_deref(),
+        );
+
+        let save_editor_keys_ok =
+            ocean_services::save_editor::load_keys(&snapshot.local_root).is_some();
+
         let mut app = Self {
             snapshot,
             ports,
@@ -136,9 +199,21 @@ impl OceanApp {
             selected_port: selected_port.clone(),
             selected_session,
             saves_port: selected_port,
+            settings_section: SettingsSection::Presets,
             settings_row_idx: 0,
+            saves_section: SavesSection::Backups,
             saves_row_idx: 0,
             options_row_idx: 0,
+            save_editor_slots: Vec::new(),
+            save_editor_slot_idx: 0,
+            save_editor_loaded: None,
+            save_editor_draft: None,
+            save_editor_keys_ok,
+            save_editor_error: None,
+            save_editor_row_idx: 0,
+            save_editor_busy: false,
+            active_preset_id,
+            custom_preset,
             ports_filter: PortsFilter::All,
             ports_sort: PortsSort::Fit,
             ports_search: String::new(),
@@ -158,7 +233,9 @@ impl OceanApp {
             ports_scroll: ScrollHandle::new(),
             sessions_scroll: ScrollHandle::new(),
             saves_scroll: ScrollHandle::new(),
+            save_editor_scroll: ScrollHandle::new(),
             options_scroll: ScrollHandle::new(),
+            settings_scroll: ScrollHandle::new(),
             active_task: None,
             port_progress: HashMap::new(),
             running_ports: HashSet::new(),
@@ -186,6 +263,9 @@ impl OceanApp {
             self.active_tab = tab;
             if tab == Tab::Saves {
                 self.reload_saves_async(cx);
+                if self.saves_section == SavesSection::Editor {
+                    self.reload_save_editor_async(cx);
+                }
             }
             if tab == Tab::Settings && self.deps.is_empty() && !self.deps_loading {
                 self.check_deps_async(false, cx);
@@ -228,11 +308,17 @@ impl OceanApp {
     }
 
     pub fn cycle_wallpaper(&mut self, cx: &mut Context<Self>) {
-        if self.wallpapers.len() > 1 {
-            self.wallpaper_idx = (self.wallpaper_idx + 1) % self.wallpapers.len();
+        self.cycle_wallpaper_delta(1, cx);
+    }
+
+    pub fn cycle_wallpaper_delta(&mut self, delta: isize, cx: &mut Context<Self>) {
+        let len = self.wallpapers.len();
+        if len > 1 {
+            self.wallpaper_idx =
+                (self.wallpaper_idx as isize + delta).rem_euclid(len as isize) as usize;
             self.wallpaper_seq = self.wallpaper_seq.wrapping_add(1);
             self.ensure_wallpaper_loaded(self.wallpaper_idx, cx);
-            let next_idx = (self.wallpaper_idx + 1) % self.wallpapers.len();
+            let next_idx = (self.wallpaper_idx + 1) % len;
             self.ensure_wallpaper_loaded(next_idx, cx);
             cx.notify();
         }
@@ -437,6 +523,27 @@ impl OceanApp {
         let target: Option<&mut String> = match focus {
             SearchFocus::Ports => Some(&mut self.ports_search),
             SearchFocus::SaveName => Some(&mut self.save_name_input),
+            SearchFocus::SaveEditorField(field) => {
+                if let Some(draft) = &mut self.save_editor_draft {
+                    let numeric = *field != SaveEditorField::Title;
+                    let slot = match field {
+                        SaveEditorField::Title => &mut draft.title,
+                        SaveEditorField::Cash => &mut draft.cash,
+                        SaveEditorField::Checking => &mut draft.checking,
+                        SaveEditorField::Savings => &mut draft.savings,
+                        SaveEditorField::Health => &mut draft.health,
+                        SaveEditorField::Armor => &mut draft.armor,
+                    };
+                    if backspace {
+                        slot.pop();
+                    } else if let Some(ch) = append {
+                        if !numeric || ch.chars().all(|c| c.is_ascii_digit()) {
+                            slot.push_str(ch);
+                        }
+                    }
+                }
+                return;
+            }
             SearchFocus::OptionEdit(key) => {
                 if let Some(state) = &mut self.options_state {
                     let entry = state
@@ -576,62 +683,104 @@ impl OceanApp {
 
         div()
             .w_full()
-            .px(px(48.0))
-            .pt(px(22.0))
-            .pb(px(10.0))
             .flex()
-            .items_start()
-            .justify_between()
+            .flex_col()
             .child(
                 div()
+                    .id("titlebar-top-drag")
+                    .w_full()
+                    .h(px(22.0))
+                    .window_control_area(gpui::WindowControlArea::Drag),
+            )
+            .child(
+                div()
+                    .w_full()
+                    .pb(px(10.0))
                     .flex()
-                    .flex_col()
-                    .gap(px(8.0))
+                    .items_start()
                     .child(
                         div()
-                            .font_family(theme::display())
-                            .text_size(px(22.0))
-                            .font_weight(FontWeight::BOLD)
-                            .text_color(rgb(colors::INK_WHITE))
-                            .child(title),
+                            .id("titlebar-left-drag")
+                            .w(px(48.0))
+                            .h(px(64.0))
+                            .flex_none()
+                            .window_control_area(gpui::WindowControlArea::Drag),
                     )
                     .child(
                         div()
                             .flex()
-                            .items_center()
-                            .gap(px(4.0))
+                            .flex_col()
                             .child(
                                 div()
-                                    .id("nav-prev")
-                                    .cursor_pointer()
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.select_tab(this.active_tab.prev(), cx);
-                                    }))
-                                    .child(widgets::gta_keycap("Q")),
+                                    .id("titlebar-title-drag")
+                                    .pb(px(8.0))
+                                    .window_control_area(gpui::WindowControlArea::Drag)
+                                    .font_family(theme::display())
+                                    .text_size(px(22.0))
+                                    .font_weight(FontWeight::BOLD)
+                                    .text_color(rgb(colors::INK_WHITE))
+                                    .child(title),
                             )
-                            .child(div().w(px(4.0)))
-                            .child(div().flex().items_center().gap(px(2.0)).children(tabs))
-                            .child(div().w(px(4.0)))
                             .child(
                                 div()
-                                    .id("nav-next")
-                                    .cursor_pointer()
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.select_tab(this.active_tab.next(), cx);
-                                    }))
-                                    .child(widgets::gta_keycap("E")),
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(4.0))
+                                    .child(
+                                        div()
+                                            .id("nav-prev")
+                                            .cursor_pointer()
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                this.select_tab(this.active_tab.prev(), cx);
+                                            }))
+                                            .child(widgets::gta_keycap("Q")),
+                                    )
+                                    .child(div().w(px(4.0)))
+                                    .child(div().flex().items_center().gap(px(2.0)).children(tabs))
+                                    .child(div().w(px(4.0)))
+                                    .child(
+                                        div()
+                                            .id("nav-next")
+                                            .cursor_pointer()
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                this.select_tab(this.active_tab.next(), cx);
+                                            }))
+                                            .child(widgets::gta_keycap("E")),
+                                    ),
                             ),
+                    )
+                    .child(
+                        div()
+                            .id("titlebar-drag-spacer")
+                            .flex_1()
+                            .min_w(px(32.0))
+                            .h(px(64.0))
+                            .window_control_area(gpui::WindowControlArea::Drag),
+                    )
+                    .child(
+                        div()
+                            .flex_none()
+                            .flex()
+                            .flex_col()
+                            .items_end()
+                            .child(win_btns)
+                            .child(
+                                div()
+                                    .id("titlebar-below-btns-drag")
+                                    .w(px(120.0))
+                                    .h(px(32.0))
+                                    .window_control_area(gpui::WindowControlArea::Drag),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .id("titlebar-right-drag")
+                            .w(px(48.0))
+                            .h(px(64.0))
+                            .flex_none()
+                            .window_control_area(gpui::WindowControlArea::Drag),
                     ),
             )
-            .child(
-                div()
-                    .id("titlebar-drag-spacer")
-                    .flex_1()
-                    .min_w(px(32.0))
-                    .h(px(64.0))
-                    .window_control_area(gpui::WindowControlArea::Drag),
-            )
-            .child(win_btns)
             .into_any_element()
     }
 

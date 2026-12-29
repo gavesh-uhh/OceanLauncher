@@ -130,14 +130,33 @@ pub fn render(app: &OceanApp, cx: &mut Context<OceanApp>) -> AnyElement {
             .into_any_element()
     };
 
-    // Completely open full-bleed wallpaper; only the sharp white PLAY button floats bottom-left.
+    // Completely open full-bleed wallpaper; empty areas drag the window, while PLAY stays crisp and clickable.
     div()
         .size_full()
-        .px(px(48.0))
-        .pb(px(34.0))
         .flex()
-        .items_end()
-        .justify_start()
-        .child(cta_block)
+        .flex_col()
+        .child(
+            div()
+                .id("play-wallpaper-drag")
+                .flex_1()
+                .w_full()
+                .window_control_area(gpui::WindowControlArea::Drag),
+        )
+        .child(
+            div()
+                .w_full()
+                .px(px(48.0))
+                .pb(px(34.0))
+                .flex()
+                .items_end()
+                .child(cta_block)
+                .child(
+                    div()
+                        .id("play-bottom-drag")
+                        .flex_1()
+                        .h(px(80.0))
+                        .window_control_area(gpui::WindowControlArea::Drag),
+                ),
+        )
         .into_any_element()
 }

@@ -10,12 +10,12 @@ Most launchers get cluttered fast. OceanLauncher goes the other way: sharp `0px`
 
 - **Play screen:** Opens straight onto the default HD wallpaper with a blurred black fade behind the `PLAY` button and bottom key hints. Hit `W` whenever you want to swap artwork.
 - **Ports:** Browse available compatibility ports with rig-fit scoring (based on your GPU, VRAM, and RAM), filter/sort/search, and install, launch, prepare shaders, repair links, uninstall, or open the folder in one click.
-- **Options:** Per-port environment flag editor with `Off/On` toggles, `< >` value steppers, and text fields. Changes save directly to disk.
-- **Live console:** Streams stdout/stderr while a port runs, next to live FPS, average FPS, 1% low, CPU, RAM, and VRAM numbers and graphs.
+- **Options:** Per-port environment flag editor that merges shipped recipe flags with each port's local `flags.json`. Uses `Off/On` toggles, `< >` value steppers, and text fields, and automatically detects local runtime DLL folders (`dlss`, `fsr`, `xess`, `streamline`) on launch.
+- **Live console:** Streams stdout/stderr while a port runs (including the resolved launch env), next to live FPS, average FPS, 1% low, CPU, RAM, and VRAM numbers and graphs.
 - **Sessions:** Keeps past play sessions with frame rate and system-load graphs plus frame-time band bars.
-- **Saves:** Create named backups, toggle automatic backups before launch or after exit, restore/delete snapshots, or export everything to a ZIP.
-- **Settings:** Set your game folder, cycle wallpapers, toggle the console/reports/auto-backups/reduced motion, and check local tools (Git, Rust, Visual C++ runtime, DXC).
-- **Controls:** Everything works with a mouse or keyboard (`Q`/`E` to switch tabs, `1`-`5` to jump straight to one, arrow keys to move and step values, `Enter` to activate, `W` for wallpaper, `O` for options, `C` for console, `R` to refresh, `Esc` to go back).
+- **Saves & Save Editor:** Create named backups, toggle automatic backups before launch or after exit, restore/delete snapshots, or export everything to a ZIP. Switch to the `SAVE EDITOR` sub-tab to edit Pocket Cash, BuckMe Checking, Family Savings, Player Health, Player Armor, and Save Title with automatic backups, decryption read-back checks, and safe `v<N+1>` commits. Encryption keys are never bundled in the repo and stay local in `%LOCALAPPDATA%\OceanLauncher\save-keys.json`.
+- **Settings & Presets:** Split into `PRESETS & TUNING` (6 built-in profiles plus an editable, persistent `Custom` profile that auto-applies to `options.json`, `flags.json`, and `settings.ini`) and `LAUNCHER` (game folder, wallpaper, console, reports, auto-backups, reduced motion, and tool checks for Git, Rust, Visual C++ runtime, and DXC).
+- **Controls:** Everything works with a mouse or keyboard (`Q`/`E` to switch tabs, `1`-`5` to jump straight to one, `Tab` to switch sub-tabs, arrow keys to move and step values, `Enter` to activate, `W` for wallpaper, `O` for options, `C` for console, `R` to refresh, `Esc` to go back). You can also drag the window from anywhere across the top header or open Play wallpaper.
 - **Portable mode:** Drop an empty `portable.txt` next to the executable and all settings, caches, saves, and sessions stay inside `./data/`.
 
 It also caches decoded wallpapers in memory (`1080p` sharp, `540p` blurred), keeps slow checks off the UI thread, sizes the window to a sensible 16:9 fit on launch, and hooks into native Windows minimize, maximize, restore, and Snap Layouts.
@@ -35,8 +35,8 @@ On a local Windows release build, cold startup and catalogue loading take about 
 | Path | What's in it |
 |---|---|
 | `crates/ocean-core` | Shared models, recipe/runner parsers, path checks, and settings |
-| `crates/ocean-platform` | OS boundary (data folders, process stop/suspend/resume, shortcuts, shell open) |
-| `crates/ocean-services` | Catalogue sync, fit scoring, install/launch, console parser, sessions, saves, dep checks |
+| `crates/ocean-platform` | OS boundary (data folders, process stop/suspend/resume, controller detection, shortcuts, shell open) |
+| `crates/ocean-services` | Catalogue sync, fit scoring, tuning presets, install/launch, save editor, console parser, sessions, saves, dep checks |
 | `crates/oceanlauncher` | GPUI `0.3.0` desktop UI, embedded SVG icons, wallpaper caching |
 | `Data/` | Port recipes (`Recipes/`), runner definitions (`runners.json`), fallback snapshots, local wallpaper folder |
 | `scripts/` | Helper scripts for fetching wallpapers and compiling D3D11 shaders |

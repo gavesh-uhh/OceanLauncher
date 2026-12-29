@@ -303,7 +303,7 @@ fn text(value: &Value, key: &str) -> String {
         .to_owned()
 }
 
-fn save_folder(
+pub(crate) fn save_folder(
     local_root: &Path,
     settings: &Settings,
     port_id: &str,

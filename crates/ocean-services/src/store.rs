@@ -376,6 +376,115 @@ pub fn save_options(
     )
 }
 
+pub fn load_port_flags(
+    local_root: &Path,
+    settings: &Settings,
+    id: &str,
+) -> Vec<ocean_core::recipe::FlagSpec> {
+    let path = port_dir(local_root, settings, id).join("flags.json");
+    let Some(Value::Array(items)) = read_json(&path) else {
+        return Vec::new();
+    };
+    items
+        .into_iter()
+        .filter_map(|item| serde_json::from_value::<ocean_core::recipe::FlagSpec>(item).ok())
+        .filter(|flag| !flag.key.trim().is_empty())
+        .collect()
+}
+
+fn non_empty_json_value(v: &Value) -> bool {
+    match v {
+        Value::Null => false,
+        Value::String(s) => !s.trim().is_empty(),
+        _ => true,
+    }
+}
+
+/// Returns the merged flag definitions for a port: shipped recipe flags overlaid with
+/// `<port_dir>/flags.json` (which carries live values and `isChecked` defaults).
+pub fn effective_flags(
+    local_root: &Path,
+    settings: &Settings,
+    id: &str,
+    recipe: Option<&Recipe>,
+) -> Vec<ocean_core::recipe::FlagSpec> {
+    let mut out = recipe.map(|r| r.flags.clone()).unwrap_or_default();
+    for local in load_port_flags(local_root, settings, id) {
+        if let Some(existing) = out
+            .iter_mut()
+            .find(|f| f.key.trim().eq_ignore_ascii_case(local.key.trim()))
+        {
+            if non_empty_json_value(&local.value) {
+                existing.value = local.value;
+            }
+            if non_empty_json_value(&local.default) {
+                existing.default = local.default;
+            }
+            if !local.off_value.is_null() {
+                existing.off_value = local.off_value;
+            }
+            if let Some(checked) = local.extra.get("isChecked") {
+                existing.extra.insert("isChecked".to_owned(), checked.clone());
+            }
+            if existing.label.trim().is_empty() && !local.label.trim().is_empty() {
+                existing.label = local.label;
+            }
+            if existing.desc.trim().is_empty() && !local.desc.trim().is_empty() {
+                existing.desc = local.desc;
+            }
+        } else {
+            out.push(local);
+        }
+    }
+    out
+}
+
+/// Syncs `isChecked` and `value` fields in `<port_dir>/flags.json` (when present) from `options.json`.
+pub fn sync_port_flags_json(
+    local_root: &Path,
+    settings: &Settings,
+    id: &str,
+    options: &Map<String, Value>,
+) {
+    let path = port_dir(local_root, settings, id).join("flags.json");
+    let Some(Value::Array(mut items)) = read_json(&path) else {
+        return;
+    };
+    let mut changed = false;
+    for item in &mut items {
+        let Some(obj) = item.as_object_mut() else {
+            continue;
+        };
+        let Some(key) = obj.get("key").and_then(Value::as_str).map(str::to_owned) else {
+            continue;
+        };
+        if let Some(stored) = options.get(&key) {
+            let on = match stored {
+                Value::String(s) => s.trim() == "1" || s.eq_ignore_ascii_case("true"),
+                Value::Bool(b) => *b,
+                Value::Number(n) => n.as_i64() == Some(1),
+                _ => false,
+            };
+            if obj.get("isChecked").and_then(Value::as_bool) != Some(on) {
+                obj.insert("isChecked".to_owned(), Value::Bool(on));
+                changed = true;
+            }
+        }
+        let val_key = format!("{key}:value");
+        if let Some(val) = options.get(&val_key) {
+            if obj.get("value") != Some(val) {
+                obj.insert("value".to_owned(), val.clone());
+                changed = true;
+            }
+        }
+    }
+    if changed
+        && let Ok(text) = serde_json::to_string_pretty(&Value::Array(items))
+    {
+        let _ = atomic_write(&path, text.as_bytes());
+    }
+}
+
 /// Looks up the recipe for a port, preferring runners (they carry the shipped recipe).
 pub fn recipe_for_id(catalog: &crate::catalog::Catalog, id: &str) -> Option<Recipe> {
     let id = id.trim();

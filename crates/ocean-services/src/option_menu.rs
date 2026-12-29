@@ -1124,7 +1124,11 @@ pub fn resolve_state(flag: &FlagSpec, options: &Map<String, Value>) -> (bool, Op
     let default_text = text(&flag.default);
     let checked = match options.get(key).and_then(text) {
         Some(stored) => stored == "1",
-        None => default_text.as_deref() == Some("1"),
+        None => flag
+            .extra
+            .get("isChecked")
+            .and_then(Value::as_bool)
+            .unwrap_or_else(|| default_text.as_deref() == Some("1")),
     };
     let stored_value = options.get(&format!("{key}:value")).and_then(text);
     let model_value = text(&flag.value);
@@ -1134,11 +1138,6 @@ pub fn resolve_state(flag: &FlagSpec, options: &Map<String, Value>) -> (bool, Op
             if model_value
                 .as_deref()
                 .is_some_and(|value| !value.trim().is_empty())
-                && default_text
-                    .as_deref()
-                    .map(str::trim)
-                    .map(str::is_empty)
-                    .unwrap_or(true)
             {
                 model_value
             } else if default_text

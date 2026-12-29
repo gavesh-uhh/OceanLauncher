@@ -6,7 +6,10 @@ use std::time::Duration;
 use gpui::Context;
 use serde_json::{Value, json};
 use ocean_services::progress::{AppEvent, RefreshKind, Reporter};
-use ocean_services::{catalogue_sync, deps, install, option_menu, ports, saves_ops, sessions, store};
+use ocean_services::{
+    catalogue_sync, deps, install, option_menu, ports, presets, save_editor, saves_ops, sessions,
+    store,
+};
 
 use super::app::OceanApp;
 use super::options::OptionsState;
@@ -350,9 +353,12 @@ impl OceanApp {
             .map(|r| r.name.clone())
             .unwrap_or_else(|| port_id.to_owned());
         let recipe = store::recipe_for_id(&self.snapshot.catalog, port_id);
-        let flags = recipe
-            .map(|r| r.flags)
-            .unwrap_or_default();
+        let flags = store::effective_flags(
+            &self.snapshot.local_root,
+            &self.snapshot.settings,
+            port_id,
+            recipe.as_ref(),
+        );
         let options = store::load_options(&self.snapshot.local_root, &self.snapshot.settings, port_id);
         self.options_state = Some(OptionsState {
             port_id: port_id.to_owned(),
@@ -401,7 +407,15 @@ impl OceanApp {
             &state.port_id,
             &state.options,
         ) {
-            Ok(()) => self.show_toast(format!("Saved options for {}", state.port_name), true, cx),
+            Ok(()) => {
+                store::sync_port_flags_json(
+                    &self.snapshot.local_root,
+                    &self.snapshot.settings,
+                    &state.port_id,
+                    &state.options,
+                );
+                self.show_toast(format!("Saved options for {}", state.port_name), true, cx);
+            }
             Err(e) => self.show_toast(format!("Save failed: {e}"), false, cx),
         }
     }
@@ -540,5 +554,344 @@ impl OceanApp {
         if let Ok(updated) = store::set_setting(&self.snapshot.local_root, key, val) {
             self.snapshot.settings = updated;
         }
+    }
+
+    pub fn active_tuning_config(&self) -> presets::TuningConfig {
+        if self.active_preset_id == "custom" {
+            return self.custom_preset.clone();
+        }
+        presets::built_in_presets()
+            .into_iter()
+            .find(|p| p.id == self.active_preset_id)
+            .map(|p| p.config)
+            .unwrap_or_else(presets::TuningConfig::ps5_8gb_3x)
+    }
+
+    pub fn select_preset(&mut self, preset_id: &str, cx: &mut Context<Self>) {
+        self.active_preset_id = preset_id.to_owned();
+        self.save_setting_silent("activePreset", json!(preset_id));
+        self.auto_apply_active_preset(false, cx);
+        cx.notify();
+    }
+
+    pub fn mutate_custom_preset(
+        &mut self,
+        mutate: impl FnOnce(&mut presets::TuningConfig),
+        cx: &mut Context<Self>,
+    ) {
+        if self.active_preset_id != "custom" {
+            let mut next = self.active_tuning_config();
+            next.is_stock_reset = false;
+            self.custom_preset = next;
+            self.active_preset_id = "custom".to_owned();
+            self.save_setting_silent("activePreset", json!("custom"));
+        }
+        self.custom_preset.is_stock_reset = false;
+        mutate(&mut self.custom_preset);
+        if let Err(err) = presets::save_custom_preset(&self.snapshot.local_root, &self.custom_preset)
+        {
+            self.show_toast(format!("Failed saving custom preset: {err}"), false, cx);
+            return;
+        }
+        self.auto_apply_active_preset(false, cx);
+        cx.notify();
+    }
+
+    fn auto_apply_active_preset(&mut self, show_success_toast: bool, cx: &mut Context<Self>) {
+        let Some(port) = self.active_port_row().cloned() else {
+            return;
+        };
+        if !port.installed || self.running_ports.contains(&port.id) {
+            return;
+        }
+        let all = presets::all_presets(&self.custom_preset);
+        let preset_name = all
+            .iter()
+            .find(|p| p.id == self.active_preset_id)
+            .map(|p| p.name)
+            .unwrap_or("Custom");
+        let config = self.active_tuning_config();
+        match presets::apply_preset_for_port(
+            &self.snapshot.local_root,
+            &self.snapshot.settings,
+            &self.snapshot.catalog,
+            &port.id,
+            &config,
+        ) {
+            Ok(outcome) => {
+                if show_success_toast {
+                    let target = if outcome.ini_updated {
+                        "options.json + flags.json + settings.ini"
+                    } else {
+                        "options.json + flags.json"
+                    };
+                    self.show_toast(
+                        format!("Applied {preset_name} to {} ({target})", port.name),
+                        true,
+                        cx,
+                    );
+                }
+            }
+            Err(err) => {
+                self.show_toast(format!("Failed applying preset: {err}"), false, cx);
+            }
+        }
+    }
+
+    pub fn apply_active_preset(&mut self, cx: &mut Context<Self>) {
+        let Some(port) = self.active_port_row().cloned() else {
+            self.show_toast("Select an installed port first", false, cx);
+            return;
+        };
+        if !port.installed {
+            self.show_toast(format!("{} is not installed yet", port.name), false, cx);
+            return;
+        }
+        self.auto_apply_active_preset(true, cx);
+    }
+
+    pub fn import_live_into_custom(&mut self, cx: &mut Context<Self>) {
+        let port_id = self.active_port_row().map(|r| r.id.clone());
+        let live = presets::read_live_tuning(
+            &self.snapshot.local_root,
+            &self.snapshot.settings,
+            port_id.as_deref(),
+            presets::game_settings_ini_path().as_deref(),
+        );
+        self.custom_preset = live;
+        self.active_preset_id = "custom".to_owned();
+        self.save_setting_silent("activePreset", json!("custom"));
+        match presets::save_custom_preset(&self.snapshot.local_root, &self.custom_preset) {
+            Ok(()) => self.show_toast("Loaded live port & game settings into Custom", true, cx),
+            Err(err) => self.show_toast(format!("Failed saving custom preset: {err}"), false, cx),
+        }
+    }
+
+    // -----------------------------------------------------------------------
+    // Native GTA VI Save Editor actions
+    // -----------------------------------------------------------------------
+
+    pub fn reload_save_editor_async(&mut self, cx: &mut Context<Self>) {
+        let local_root = self.snapshot.local_root.clone();
+        let settings = self.snapshot.settings.clone();
+        let catalog = self.snapshot.catalog.clone();
+        let port_id = self
+            .saves_port
+            .clone()
+            .or_else(|| self.active_port_row().map(|r| r.id.clone()))
+            .unwrap_or_else(|| "vodka".to_owned());
+        let target_idx = self.save_editor_slot_idx;
+        self.save_editor_busy = true;
+        self.save_editor_error = None;
+        cx.notify();
+
+        cx.spawn(async move |this, cx| {
+            let result = cx
+                .background_executor()
+                .spawn(async move {
+                    let Some(keys) = save_editor::load_keys(&local_root) else {
+                        return (false, Vec::new(), 0usize, None, None);
+                    };
+                    let Some(save_root) =
+                        save_editor::resolve_save_root(&local_root, &settings, &port_id, &catalog)
+                    else {
+                        return (
+                            true,
+                            Vec::new(),
+                            0usize,
+                            None,
+                            Some("No GTA VI save directory found for this port.".to_owned()),
+                        );
+                    };
+                    let slots = save_editor::discover_slots(&save_root);
+                    if slots.is_empty() {
+                        return (
+                            true,
+                            slots,
+                            0usize,
+                            None,
+                            Some(format!("No SARC save slots found in {}", save_root.display())),
+                        );
+                    }
+                    let idx = target_idx.min(slots.len() - 1);
+                    match save_editor::load_editable_save(&keys, &slots[idx]) {
+                        Ok(ed) => (true, slots, idx, Some(ed), None),
+                        Err(err) => (true, slots, idx, None, Some(err.to_string())),
+                    }
+                })
+                .await;
+            let _ = this.update(cx, |app, cx| {
+                let (keys_ok, slots, idx, loaded, err) = result;
+                app.save_editor_busy = false;
+                app.save_editor_keys_ok = keys_ok;
+                app.save_editor_slots = slots;
+                app.save_editor_slot_idx = idx;
+                app.save_editor_draft = loaded
+                    .as_ref()
+                    .map(super::app::SaveEditorDraft::from_editable);
+                app.save_editor_loaded = loaded;
+                app.save_editor_error = err;
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub fn select_save_editor_slot(&mut self, delta: isize, cx: &mut Context<Self>) {
+        let len = self.save_editor_slots.len();
+        if len <= 1 {
+            return;
+        }
+        self.save_editor_slot_idx =
+            (self.save_editor_slot_idx as isize + delta).rem_euclid(len as isize) as usize;
+        self.search_focus = None;
+        self.reload_save_editor_async(cx);
+    }
+
+    pub fn fetch_save_keys_async(&mut self, cx: &mut Context<Self>) {
+        if self.save_editor_busy {
+            return;
+        }
+        let local_root = self.snapshot.local_root.clone();
+        self.save_editor_busy = true;
+        self.show_toast("Fetching verified community save keys...", true, cx);
+
+        cx.spawn(async move |this, cx| {
+            let res = cx
+                .background_executor()
+                .spawn(async move { save_editor::fetch_community_keys(&local_root) })
+                .await;
+            let _ = this.update(cx, |app, cx| {
+                app.save_editor_busy = false;
+                match res {
+                    Ok(_) => {
+                        app.save_editor_keys_ok = true;
+                        app.show_toast("Save keys verified and stored locally", true, cx);
+                        app.reload_save_editor_async(cx);
+                    }
+                    Err(err) => {
+                        app.save_editor_error = Some(err.to_string());
+                        app.show_toast(format!("Key fetch failed: {err}"), false, cx);
+                    }
+                }
+            });
+        })
+        .detach();
+    }
+
+    pub fn import_save_keys_file(&mut self, cx: &mut Context<Self>) {
+        let Some(path) = rfd::FileDialog::new()
+            .set_title("Select save-keys.json or gta6_save_tool.py")
+            .add_filter("Key file", &["json", "py"])
+            .pick_file()
+        else {
+            return;
+        };
+        let bytes = match std::fs::read(&path) {
+            Ok(b) => b,
+            Err(err) => {
+                self.show_toast(format!("Failed reading key file: {err}"), false, cx);
+                return;
+            }
+        };
+        let keys = match save_editor::parse_keys_from_bytes(&bytes) {
+            Ok(k) => k,
+            Err(err) => {
+                self.show_toast(format!("Invalid key file: {err}"), false, cx);
+                return;
+            }
+        };
+        match save_editor::save_keys(&self.snapshot.local_root, &keys) {
+            Ok(()) => {
+                self.save_editor_keys_ok = true;
+                self.show_toast("Imported save keys into OceanLauncher config", true, cx);
+                self.reload_save_editor_async(cx);
+            }
+            Err(err) => self.show_toast(format!("Failed saving keys: {err}"), false, cx),
+        }
+    }
+
+    pub fn commit_save_edits_async(&mut self, cx: &mut Context<Self>) {
+        if self.save_editor_busy {
+            return;
+        }
+        let (Some(loaded), Some(draft)) = (
+            self.save_editor_loaded.clone(),
+            self.save_editor_draft.clone(),
+        ) else {
+            self.show_toast("No save loaded to edit", false, cx);
+            return;
+        };
+        let Some(keys) = save_editor::load_keys(&self.snapshot.local_root) else {
+            self.save_editor_keys_ok = false;
+            self.show_toast("Save keys missing; fetch or import them first", false, cx);
+            return;
+        };
+        let parse_i64 = |raw: &str, fallback: i64| -> i64 {
+            let clean: String = raw.chars().filter(|c| c.is_ascii_digit()).collect();
+            clean.parse::<i64>().unwrap_or(fallback)
+        };
+        let edits = save_editor::SaveEdits {
+            title: draft.title.trim().to_owned(),
+            cash: parse_i64(&draft.cash, loaded.cash),
+            checking: parse_i64(&draft.checking, loaded.checking),
+            savings: parse_i64(&draft.savings, loaded.savings),
+            health: if draft.health.trim().is_empty() {
+                loaded.health
+            } else {
+                draft.health.trim().parse::<f32>().ok().or(loaded.health)
+            },
+            armor: if draft.armor.trim().is_empty() {
+                loaded.armor
+            } else {
+                draft.armor.trim().parse::<f32>().ok().or(loaded.armor)
+            },
+        };
+        let local_root = self.snapshot.local_root.clone();
+        let port_id = self
+            .saves_port
+            .clone()
+            .or_else(|| self.active_port_row().map(|r| r.id.clone()))
+            .unwrap_or_else(|| "vodka".to_owned());
+        self.save_editor_busy = true;
+        self.search_focus = None;
+        self.show_toast(format!("Saving {}...", loaded.summary.slot), true, cx);
+
+        cx.spawn(async move |this, cx| {
+            let res = cx
+                .background_executor()
+                .spawn(async move {
+                    save_editor::commit_save_edits(
+                        &local_root,
+                        &port_id,
+                        &keys,
+                        &loaded.summary,
+                        &edits,
+                        true,
+                    )
+                })
+                .await;
+            let _ = this.update(cx, |app, cx| {
+                app.save_editor_busy = false;
+                match res {
+                    Ok(out) => {
+                        app.show_toast(
+                            format!(
+                                "Saved {} as v{} (v{} backed up)",
+                                out.slot, out.new_version, out.old_version
+                            ),
+                            true,
+                            cx,
+                        );
+                        app.reload_save_editor_async(cx);
+                    }
+                    Err(err) => {
+                        app.save_editor_error = Some(err.to_string());
+                        app.show_toast(format!("Save failed: {err}"), false, cx);
+                    }
+                }
+            });
+        })
+        .detach();
     }
 }
