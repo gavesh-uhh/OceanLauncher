@@ -10,12 +10,8 @@
 /Data/wallpapers/*
 !/Data/wallpapers/.gitkeep
 
-# Remotion dependencies, generated media, and rendered outputs
-/remotion/node_modules/
-/remotion/out/
-/remotion/public/wallpapers/
-/remotion/public/audio/
-/remotion/.remotion/
+# Local video project (not part of the launcher repo)
+/remotion/
 
 # OS / editor / temporary files
 .DS_Store

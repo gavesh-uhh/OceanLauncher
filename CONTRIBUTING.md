@@ -35,13 +35,6 @@ Keep dependencies strictly directional:
    cargo build --release -p oceanlauncher
    ./target/release/oceanlauncher --selftest
    ```
-4. If editing `remotion/`:
-   ```sh
-   cd remotion
-   npm install
-   npm run setup
-   npx tsc --noEmit
-   ```
 
 ## Pull Requests
 

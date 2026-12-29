@@ -6,7 +6,7 @@ Most launchers get cluttered fast. OceanLauncher goes the other way: sharp `0px`
 
 ## What it does
 
-- **Play screen:** Opens straight onto a random HD wallpaper with a blurred black fade behind the `PLAY` button and bottom key hints. Hit `W` whenever you want to swap artwork.
+- **Play screen:** Opens straight onto the default HD wallpaper with a blurred black fade behind the `PLAY` button and bottom key hints. Hit `W` whenever you want to swap artwork.
 - **Ports:** Browse available compatibility ports with rig-fit scoring (based on your GPU, VRAM, and RAM), filter/sort/search, and install, launch, prepare shaders, repair links, uninstall, or open the folder in one click.
 - **Options:** Per-port environment flag editor with `Off/On` toggles, `< >` value steppers, and text fields. Changes save directly to disk.
 - **Live console:** Streams stdout/stderr while a port runs, next to live FPS, average FPS, 1% low, CPU, RAM, and VRAM numbers and graphs.
@@ -30,7 +30,6 @@ On a local Windows release build, cold startup and catalogue loading take about 
 | `crates/oceanlauncher` | GPUI `0.3.0` desktop UI, embedded SVG icons, wallpaper caching |
 | `Data/` | Port recipes (`Recipes/`), runner definitions (`runners.json`), fallback snapshots, local wallpaper folder |
 | `scripts/` | Helper scripts for fetching wallpapers and compiling D3D11 shaders |
-| `remotion/` | Standalone 20-second `1080p60` showcase video project |
 
 ## Building from source
 
@@ -73,20 +72,6 @@ Run `target/release/oceanlauncher.exe` directly or use [`OceanLauncher.cmd`](Oce
 | `--help`, `-h` | Prints usage info |
 | `--diag` | Prints load timings, asset root, installed ports, session count, and wallpaper check |
 | `--selftest` | Runs backend integrity checks and writes `selftest.log` |
-
-## Showcase video (`remotion/`)
-
-There's a small Remotion project in [`remotion/`](remotion/) that builds a 20-second `1920x1080` `60fps` promo matching the launcher's look and feel:
-
-```sh
-cd remotion
-npm install
-npm run setup     # copies Data/wallpapers/* and generates public/audio/ocean_theme.wav
-npm run dev       # opens Remotion Studio
-npm run render    # renders out/oceanlauncher-showcase.mp4
-```
-
-To use an existing Chrome install instead of letting Remotion download one, pass `--browser-executable="/path/to/chrome"`.
 
 ## Where data lives
 
