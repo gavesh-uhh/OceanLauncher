@@ -5,7 +5,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, Sender, channel};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 
 use gpui::prelude::*;
 use gpui::{
@@ -116,14 +116,11 @@ impl OceanApp {
             })
             .unwrap_or_else(|| PathBuf::from("."));
         let wallpapers = assets::discover_wallpapers(&assets_base);
+        // Default to the 3rd artwork (wall_03.jpg) on launch.
         let wallpaper_idx = if wallpapers.is_empty() {
             0
         } else {
-            let nanos = SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .map(|d| d.subsec_nanos() as usize)
-                .unwrap_or(0);
-            nanos % wallpapers.len()
+            2.min(wallpapers.len() - 1)
         };
 
         // Always open on the clean full-bleed GTA VI wallpaper front screen.
