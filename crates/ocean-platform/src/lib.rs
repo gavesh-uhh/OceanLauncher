@@ -301,6 +301,23 @@ pub fn detected_controller() -> Option<ControllerKind> {
     }
 }
 
+/// Attaches stdout/stderr to the caller's terminal on Windows when running a GUI-subsystem binary
+/// with CLI flags. No-op on non-Windows or when no parent console exists.
+pub fn attach_parent_console() {
+    #[cfg(target_os = "windows")]
+    #[allow(unsafe_code)]
+    {
+        const ATTACH_PARENT_PROCESS: u32 = u32::MAX;
+        #[link(name = "kernel32")]
+        unsafe extern "system" {
+            fn AttachConsole(dw_process_id: u32) -> i32;
+        }
+        unsafe {
+            let _ = AttachConsole(ATTACH_PARENT_PROCESS);
+        }
+    }
+}
+
 /// Returns `true` when at least one game controller (HID gamepad/joystick or XInput) is connected.
 pub fn controller_connected() -> bool {
     detected_controller().is_some()

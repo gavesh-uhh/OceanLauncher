@@ -1,3 +1,5 @@
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
 use std::env;
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -90,6 +92,7 @@ fn run_diag() -> ExitCode {
 
 fn main() -> ExitCode {
     if let Some(flag) = env::args().nth(1) {
+        ocean_platform::attach_parent_console();
         match flag.to_ascii_lowercase().as_str() {
             "--version" => {
                 println!("OceanLauncher {}", env!("CARGO_PKG_VERSION"));

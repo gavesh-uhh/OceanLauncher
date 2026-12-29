@@ -35,7 +35,9 @@ jobs:
 
       - name: Run backend self-test
         shell: pwsh
-        run: .\target\release\oceanlauncher.exe --selftest
+        run: |
+          $p = Start-Process -FilePath ".\target\release\oceanlauncher.exe" -ArgumentList "--selftest" -Wait -PassThru -NoNewWindow
+          if ($p.ExitCode -ne 0) { exit $p.ExitCode }
 
       - name: Package portable zip & checksums
         id: package
