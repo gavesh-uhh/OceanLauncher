@@ -1,0 +1,29 @@
+[package]
+name = "oceanlauncher"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+description = "Clean-room native Rust + GPUI desktop launcher for GTA VI PC compatibility layers"
+
+[lints]
+workspace = true
+
+[lib]
+name = "oceanlauncher_app"
+path = "src/lib.rs"
+
+[[bin]]
+name = "oceanlauncher"
+path = "src/main.rs"
+
+[dependencies]
+anyhow.workspace = true
+gpui.workspace = true
+gpui_platform.workspace = true
+image.workspace = true
+rfd.workspace = true
+serde_json.workspace = true
+ocean-core.workspace = true
+ocean-platform.workspace = true
+ocean-services.workspace = true

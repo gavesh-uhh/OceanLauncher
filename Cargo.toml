@@ -1,0 +1,40 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/ocean-core",
+    "crates/ocean-platform",
+    "crates/ocean-services",
+    "crates/oceanlauncher",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "Apache-2.0"
+rust-version = "1.100.1"
+
+[workspace.dependencies]
+anyhow = "1.0"
+gpui = "=0.3.0"
+gpui_platform = { version = "=0.3.0", features = ["font-kit", "wayland", "x11"] }
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+sha2 = "0.10"
+regex = "1"
+sysinfo = "0.31"
+ureq = { version = "2.12", default-features = false, features = ["tls", "gzip"] }
+image = { version = "0.25.1", default-features = false, features = ["png", "jpeg"] }
+zip = { version = "0.6", default-features = false, features = ["deflate"] }
+rfd = { version = "0.15", default-features = false, features = ["xdg-portal", "async-std"] }
+ocean-core = { path = "crates/ocean-core" }
+ocean-platform = { path = "crates/ocean-platform" }
+ocean-services = { path = "crates/ocean-services" }
+
+[workspace.lints.rust]
+unsafe_code = "deny"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+strip = true

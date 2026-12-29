@@ -1,0 +1,117 @@
+use std::env;
+use std::path::PathBuf;
+use std::process::ExitCode;
+use std::time::Instant;
+
+const HELP: &str = "\
+OceanLauncher — Leonida Edition
+
+  --version   Print the version
+  --help      Show this text
+  --selftest  Run the backend self-test
+  --diag      Print startup, catalogue, and wallpaper diagnostics";
+
+fn run_diag() -> ExitCode {
+    let t0 = Instant::now();
+    let local_root = ocean_platform::app_local_root();
+    let exe_dir = env::current_exe()
+        .ok()
+        .and_then(|p| p.parent().map(PathBuf::from))
+        .unwrap_or_else(|| local_root.clone());
+
+    let t_startup = Instant::now();
+    let snapshot = ocean_services::startup::load_startup(&local_root, &exe_dir);
+    let startup_ms = t_startup.elapsed().as_secs_f64() * 1000.0;
+
+    let t_ports = Instant::now();
+    let ports = ocean_services::ports::PortsSnapshot::load(
+        &snapshot.local_root,
+        &snapshot.settings,
+        &snapshot.catalog,
+        snapshot.assets.as_ref(),
+    );
+    let ports_ms = t_ports.elapsed().as_secs_f64() * 1000.0;
+
+    let t_sess = Instant::now();
+    let sessions = ocean_services::sessions::SessionsSnapshot::load(&snapshot.local_root);
+    let sess_ms = t_sess.elapsed().as_secs_f64() * 1000.0;
+
+    let assets_base = snapshot
+        .assets
+        .as_ref()
+        .map(|l| l.root().to_path_buf())
+        .unwrap_or(exe_dir);
+    let wallpapers = oceanlauncher_app::ui::assets::discover_wallpapers(&assets_base);
+
+    let t_wall = Instant::now();
+    let wall_dims = wallpapers.first().and_then(|w| {
+        let s = oceanlauncher_app::ui::assets::decode_render_image(&w.sharp)?;
+        let b = oceanlauncher_app::ui::assets::decode_render_image(&w.menu_blur)?;
+        let p = w
+            .play_blur
+            .as_deref()
+            .and_then(oceanlauncher_app::ui::assets::decode_render_image)
+            .map(|img| img.size(0));
+        Some((s.size(0), b.size(0), p))
+    });
+    let wall_ms = t_wall.elapsed().as_secs_f64() * 1000.0;
+
+    let installed: Vec<&str> = ports
+        .rows
+        .iter()
+        .filter(|r| r.installed)
+        .map(|r| r.id.as_str())
+        .collect();
+    let vodka_installed = ports
+        .rows
+        .iter()
+        .any(|r| r.id.eq_ignore_ascii_case("vodka") && r.installed);
+
+    println!("local_root: {}", local_root.display());
+    println!("asset_root: {}", assets_base.display());
+    println!("startup:    {startup_ms:.1} ms");
+    println!("ports:      {} total ({} installed: {:?}, vodka_installed={vodka_installed}) in {ports_ms:.1} ms", ports.rows.len(), installed.len(), installed);
+    println!("sessions:   {} total in {sess_ms:.1} ms", sessions.reports.len());
+    println!("wallpapers: {} sets", wallpapers.len());
+    if let Some((s, b, p)) = wall_dims {
+        println!("wall_dec:   sharp={s:?} menu_blur={b:?} play_blur={p:?} in {wall_ms:.1} ms");
+    } else {
+        println!("wall_dec:   FAILED in {wall_ms:.1} ms");
+    }
+    println!("total:      {:.1} ms", t0.elapsed().as_secs_f64() * 1000.0);
+
+    if ports.rows.is_empty() || wallpapers.is_empty() || wall_dims.is_none() {
+        ExitCode::from(1)
+    } else {
+        ExitCode::SUCCESS
+    }
+}
+
+fn main() -> ExitCode {
+    if let Some(flag) = env::args().nth(1) {
+        match flag.to_ascii_lowercase().as_str() {
+            "--version" => {
+                println!("OceanLauncher {}", env!("CARGO_PKG_VERSION"));
+                return ExitCode::SUCCESS;
+            }
+            "--help" | "-h" => {
+                println!("{HELP}");
+                return ExitCode::SUCCESS;
+            }
+            "--selftest" => {
+                let log_path = ocean_platform::app_local_root().join("selftest.log");
+                let failures = ocean_services::selftest::run(&log_path).clamp(0, 255);
+                return ExitCode::from(failures as u8);
+            }
+            "--diag" => {
+                return run_diag();
+            }
+            _ => {
+                eprintln!("Unknown argument: {flag}. Try --help.");
+                return ExitCode::from(2);
+            }
+        }
+    }
+    oceanlauncher_app::ui::run();
+    ExitCode::SUCCESS
+}

@@ -1,0 +1,73 @@
+{
+  "id": "vesper",
+  "repo": "monte-alt/vesper",
+  "branch": "main",
+  "gpuEnv": "VESPER_D3D12_ADAPTER",
+  "source": {
+    "type": "release",
+    "asset": "Vesper-*-win64.zip",
+    "dest": "game"
+  },
+  "prep": {
+    "type": "none"
+  },
+  "run": {
+    "exe": "game\\vesper\\vesper.exe",
+    "args": "run \"{gameExe}\" --execute",
+    "workingDir": "game\\vesper"
+  },
+  "flags": [
+    {
+      "key": "VESPER_PRESET",
+      "label": "Preset",
+      "desc": "auto, high, medium or low. auto picks from the card and the memory it finds.",
+      "kind": "Env",
+      "default": ""
+    },
+    {
+      "key": "VESPER_OUTPUT",
+      "label": "Output size",
+      "desc": "For example 2560x1440. Leave it empty to keep the profile's own size.",
+      "kind": "Env",
+      "default": ""
+    },
+    {
+      "key": "VESPER_RENDER_SCALE",
+      "label": "Render scale",
+      "desc": "1.0 is native. Lower renders smaller and upscales, which is the biggest speed lever there is.",
+      "kind": "Env",
+      "default": ""
+    },
+    {
+      "key": "VESPER_HW_BVH",
+      "label": "Hardware ray tracing",
+      "desc": "1 builds the ray-tracing structure on the card, 0 uses the light estimate. Costs a lot of speed.",
+      "kind": "Env",
+      "default": ""
+    },
+    {
+      "key": "VESPER_SKIP_INTRO",
+      "label": "Skip the intro",
+      "desc": "1 skips the startup videos. 0 plays them.",
+      "kind": "Env",
+      "default": ""
+    }
+  ],
+  "writable": [
+    "vesper/**",
+    "*.log",
+    "*.json"
+  ],
+  "shaderPrep": {
+    "exe": "",
+    "args": ""
+  },
+  "notice": {
+    "title": "Vesper is a Windows AMD RDNA 2+ runtime",
+    "text": "It runs on Linux through Proton as an experimental path and expects a discrete Radeon card; integrated Radeon GPUs can crash inside the runtime. On Windows, run the project's Build Cache once after updating.",
+    "url": "https://github.com/monte-alt/vesper",
+    "link": "Vesper requirements"
+  },
+  "notes": "Vesper's runtime, run directly. The project's VesperLauncher.exe is a Tauri window that needs the WebView2 runtime, which Proton does not provide, so the launcher starts vesper.exe instead (the same runtime the GUI's Play button starts). The release zip carries vesper.exe and the DirectX 12 Agility SDK beside it.",
+  "saves": "game/vesper/data/7952987A/saves"
+}

@@ -1,0 +1,4 @@
+# Copy to .cargo/config.toml after running `python scripts/compile-gpui-shaders.py`
+# if building on Windows without the Windows SDK / fxc.exe (e.g. MinGW-w64 GNU).
+[env]
+GPUI_SHADERS_DIR = { value = ".shaders", relative = true }

@@ -1,0 +1,236 @@
+{
+  "id": "project-echidna",
+  "repo": "fauxn9/Project-Echidna",
+  "branch": "main",
+  "gpuEnv": "LEONIDA_ADAPTER",
+  "source": {
+    "type": "git",
+    "dest": "app"
+  },
+  "prep": {
+    "type": "cargo",
+    "args": "--locked --profile diag -p leonida --features diagnostics,mimalloc"
+  },
+  "run": {
+    "exe": "app\\target\\diag\\leonida.exe",
+    "args": "run \"{gameExe}\" --execute",
+    "workingDir": "app"
+  },
+  "flags": [
+    {
+      "key": "--console {value}",
+      "label": "Series S profile",
+      "desc": "series-s runs the lighter Series S profile (a 720p scene, faster); series-x is the full 4K profile. Left unchecked the game runs the Series X profile.",
+      "kind": "Value",
+      "default": "series-x",
+      "value": "series-s",
+      "section": "Console"
+    },
+    {
+      "key": "LEONIDA_UPSCALE",
+      "label": "Upscaler",
+      "desc": "dlss uses NVIDIA's DLSS files (run Get-NVIDIA-DLSS.cmd in the port folder once), stretch leaves the picture scaled to the screen. Empty keeps the build's own choice.",
+      "kind": "Env",
+      "default": "",
+      "value": "dlss",
+      "section": "Picture"
+    },
+    {
+      "key": "LEONIDA_RENDER_SCALE",
+      "label": "Render scale",
+      "desc": "The share of the output the game draws before the upscaler: 0.6667 is quality, 0.5 performance, 0.3333 ultra performance.",
+      "kind": "Env",
+      "default": "",
+      "section": "Picture"
+    },
+    {
+      "key": "LEONIDA_OUTPUT",
+      "label": "Output size",
+      "desc": "The picture handed to the screen, for example 2560x1440 or 3840x2160. Empty keeps the build's own choice.",
+      "kind": "Env",
+      "default": "",
+      "section": "Picture"
+    },
+    {
+      "key": "LEONIDA_FRAME_GEN",
+      "label": "DLSS frame generation",
+      "desc": "2 to 6 frames shown for each one the game draws; needs DLSS and an RTX 40 or later for more than 2x. Empty leaves it off.",
+      "kind": "Env",
+      "default": "",
+      "value": "2",
+      "section": "Frame generation"
+    },
+    {
+      "key": "LEONIDA_ASPECT",
+      "label": "Window shape",
+      "desc": "16:9, 21:9, 32:9 or W:H. The game still draws 16:9.",
+      "kind": "Env",
+      "default": "",
+      "section": "Picture"
+    },
+    {
+      "key": "LEONIDA_BVH_BUILDER",
+      "label": "Ray tracing",
+      "desc": "1 builds the title's ray-tracing structures. Shaders build for minutes the first time, and frame generation is left off with it.",
+      "kind": "Env",
+      "default": "",
+      "value": "1",
+      "section": "Picture"
+    },
+    {
+      "key": "LEONIDA_WINDOWS_BAR_MB",
+      "label": "Mapped memory window (MB)",
+      "desc": "The most title memory kept in CPU-mapped video memory. The build picks 3072 on PCs under 24 GB of RAM, 0 otherwise; 0 turns the window off.",
+      "kind": "Env",
+      "default": "",
+      "section": "Memory"
+    },
+    {
+      "key": "LEONIDA_CARD_WINDOWS_MB",
+      "label": "Card memory window (MB)",
+      "desc": "No windows in the card's shared memory: with 16 GB of RAM, its limit (half the RAM) filled within a minute on other PCs (0x8007000E).",
+      "kind": "Env",
+      "default": "",
+      "value": "",
+      "section": "Performance"
+    },
+    {
+      "key": "LEONIDA_DLSS_PRESET",
+      "label": "DLSS preset",
+      "desc": "CNN model, lighter on RTX 20 cards (softer).",
+      "kind": "Env",
+      "default": "",
+      "value": "E",
+      "section": "Upscaling"
+    },
+    {
+      "key": "LEONIDA_FAST_FLOAT",
+      "label": "Fast float operations",
+      "desc": "RDNA forms of float operations: 73 → 71 ms. Shaders are translated again once.",
+      "kind": "Env",
+      "default": "",
+      "value": "1",
+      "section": "Performance"
+    },
+    {
+      "key": "LEONIDA_LATE_WAIT_LISTS",
+      "label": "Lists in flight",
+      "desc": "512 title lists in flight before waiting for the card (upstream: 256). Preparation 37.1 → 33.9 ms, same RAM.",
+      "kind": "Env",
+      "default": "",
+      "value": "512",
+      "section": "Performance"
+    },
+    {
+      "key": "LEONIDA_LAZY_LISTS",
+      "label": "Lazy host command lists",
+      "desc": "About 0.6 GB less committed memory.",
+      "kind": "Env",
+      "default": "",
+      "value": "1",
+      "section": "Performance"
+    },
+    {
+      "key": "LEONIDA_NO_WATCHDOG",
+      "label": "Title watchdog off",
+      "desc": "The title's watchdog ended sessions on slow frames.",
+      "kind": "Env",
+      "default": "",
+      "value": "1",
+      "section": "Performance"
+    },
+    {
+      "key": "LEONIDA_PIPELINE_WAIT_MS",
+      "label": "Pipeline wait (ms)",
+      "desc": "A new shader is waited for once instead of skipping its draws, so no objects are missing in cutscenes.",
+      "kind": "Env",
+      "default": "",
+      "value": "10000",
+      "section": "Performance"
+    },
+    {
+      "key": "LEONIDA_PORT_GUARD",
+      "label": "Guard locks",
+      "desc": "avatarmanz's fix 6 (guard locks): 17.8 → 18.4 fps on the earlier base.",
+      "kind": "Env",
+      "default": "",
+      "value": "1",
+      "section": "Performance"
+    },
+    {
+      "key": "LEONIDA_PORT_JOURNAL",
+      "label": "Descriptor journal",
+      "desc": "avatarmanz's fix 7 (descriptor heap sync started at the title's call): 17.8 → 18.5 fps on the earlier base.",
+      "kind": "Env",
+      "default": "",
+      "value": "1",
+      "section": "Performance"
+    },
+    {
+      "key": "LEONIDA_SECTION_MB",
+      "label": "Page section (MB)",
+      "desc": "Title physical pages in 16 MB sections (upstream: 111.6 → 94.4 ms per frame while walking).",
+      "kind": "Env",
+      "default": "",
+      "value": "16",
+      "section": "Performance"
+    },
+    {
+      "key": "LEONIDA_SMALL_BUFFER_POOL",
+      "label": "Small buffer pool",
+      "desc": "Pooled blocks held about 0.5 GB of slack (3.2 GB of blocks for 2.7 GB in use).",
+      "kind": "Env",
+      "default": "",
+      "value": "",
+      "section": "Performance"
+    },
+    {
+      "key": "LEONIDA_STAGING_RAM_RESERVE_MB",
+      "label": "Staging RAM reserve (MB)",
+      "desc": "Keeps 2 GB of physical RAM free from texture staging buffers.",
+      "kind": "Env",
+      "default": "",
+      "value": "2048",
+      "section": "Performance"
+    },
+    {
+      "key": "LEONIDA_TEXTURE_BUDGET_MB",
+      "label": "Texture budget (MB)",
+      "desc": "A 6 GB card, of which Windows and the desktop keep about 0.6 GB.",
+      "kind": "Env",
+      "default": "",
+      "value": "3072",
+      "section": "Performance"
+    },
+    {
+      "key": "LEONIDA_TEXTURE_MAX",
+      "label": "Texture size cap",
+      "desc": "Frees VRAM for buffer copies: 84 → 74 ms per frame. At 512, VRAM drops from 5.6 to 4.9 GB and RAM by 0.8 GB, for about +1 fps in busy scenes and softer textures up close.",
+      "kind": "Env",
+      "default": "",
+      "value": "1024",
+      "section": "Performance"
+    },
+    {
+      "key": "LEONIDA_GUARD_BATCH",
+      "label": "Guard batch",
+      "desc": "A submission sets the write guards of every range it refreshes at once; 0 goes back to one guard per range.",
+      "kind": "Env",
+      "default": "",
+      "value": "",
+      "section": "Options"
+    }
+  ],
+  "writable": [
+    "*.log",
+    "*.cfg",
+    "*.toml",
+    "target/**"
+  ],
+  "shaderPrep": {
+    "exe": "app\\target\\diag\\leonida.exe",
+    "args": "shaders \"{game}\""
+  },
+  "notes": "A performance fork of the Leonida Direct3D 12 runtime, tuned for a 6 GB RTX 2060 with 16 GB of RAM and a steady 30 fps on the Series S profile. It has no releases, so the install builds it from source with Rust (several minutes); the author's play scripts use the diag profile, which this recipe builds. Settings menu on F1, F3 for the numbers. DLSS needs NVIDIA's files: run Get-NVIDIA-DLSS.cmd in the port's app folder once, then Build again. Needs Windows 10 or 11, an AVX2 CPU and a Direct3D 12 card with shader model 6.6.",
+  "saves": "%LOCALAPPDATA%/leonida/data/7952987A/saves"
+}

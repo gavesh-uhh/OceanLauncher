@@ -1,0 +1,27 @@
+# Rust build output
+/target/
+**/*.rs.bk
+
+# Locally compiled GPUI D3D11 shaders & local Cargo override
+/.shaders/
+/.cargo/config.toml
+
+# Third-party / locally fetched wallpaper media (run scripts/fetch-wallpapers.py)
+/Data/wallpapers/*
+!/Data/wallpapers/.gitkeep
+
+# Remotion dependencies, generated media, and rendered outputs
+/remotion/node_modules/
+/remotion/out/
+/remotion/public/wallpapers/
+/remotion/public/audio/
+/remotion/.remotion/
+
+# OS / editor / temporary files
+.DS_Store
+Thumbs.db
+Desktop.ini
+.vscode/
+.idea/
+*.log
+*.tmp

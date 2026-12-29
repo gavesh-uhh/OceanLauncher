@@ -1,0 +1,141 @@
+{
+  "id": "victory-rtx3050-4gb",
+  "repo": "ImTaneax/VIctory-RTX3050-4gb",
+  "branch": "main",
+  "gpuEnv": "VICTORY_D3D12_ADAPTER",
+  "source": {
+    "type": "release",
+    "asset": "victory.exe",
+    "dest": "game"
+  },
+  "prep": {
+    "type": "none"
+  },
+  "run": {
+    "exe": "game\\victory.exe",
+    "args": "run \"{gameExe}\" --execute",
+    "workingDir": "game"
+  },
+  "flags": [
+    {
+      "key": "VICTORY_HOST_WAVE",
+      "label": "Host wave",
+      "desc": "32 on NVIDIA cards. The wave size the translator compiles the title's shaders for.",
+      "kind": "Env",
+      "default": ""
+    },
+    {
+      "key": "VICTORY_SUBMIT_FRAMES",
+      "label": "Frames in flight",
+      "desc": "How far the title may run ahead of the card, 2 or 3. Its default is 3.",
+      "kind": "Env",
+      "default": ""
+    },
+    {
+      "key": "VICTORY_OWN_UPSCALER",
+      "label": "Use the title's upscaler",
+      "desc": "1 keeps the title's own FidelityFX upscaling instead of the fork's. Pair it with a render scale.",
+      "kind": "Env",
+      "default": ""
+    },
+    {
+      "key": "VICTORY_KEEP_FULL",
+      "label": "Keep full texture copies",
+      "desc": "1 keeps the old view of a rewritten texture until the new one is uploaded, which stops black faces and walls on some cards.",
+      "kind": "Env",
+      "default": ""
+    },
+    {
+      "key": "VICTORY_BEFORE_FINE",
+      "label": "Before Fine",
+      "desc": "Documented option for this port.",
+      "kind": "Env",
+      "default": "",
+      "value": "",
+      "section": "Options"
+    },
+    {
+      "key": "VICTORY_BVH_MISS",
+      "label": "BVH Miss",
+      "desc": "Documented option for this port.",
+      "kind": "Env",
+      "default": "",
+      "value": "",
+      "section": "Options"
+    },
+    {
+      "key": "VICTORY_DEFAULTS",
+      "label": "Defaults",
+      "desc": "Documented option for this port.",
+      "kind": "Env",
+      "default": "",
+      "value": "",
+      "section": "Options"
+    },
+    {
+      "key": "VICTORY_JOIN_FEWER",
+      "label": "Join Fewer",
+      "desc": "Documented option for this port.",
+      "kind": "Env",
+      "default": "",
+      "value": "",
+      "section": "Options"
+    },
+    {
+      "key": "VICTORY_KEEP_SHOWN",
+      "label": "Keep Shown",
+      "desc": "Documented option for this port.",
+      "kind": "Env",
+      "default": "",
+      "value": "",
+      "section": "Options"
+    },
+    {
+      "key": "VICTORY_MAP_HELD",
+      "label": "MAP Held",
+      "desc": "Documented option for this port.",
+      "kind": "Env",
+      "default": "",
+      "value": "",
+      "section": "Options"
+    },
+    {
+      "key": "VICTORY_PAGES_FINE",
+      "label": "Pages Fine",
+      "desc": "Documented option for this port.",
+      "kind": "Env",
+      "default": "",
+      "value": "",
+      "section": "Options"
+    },
+    {
+      "key": "VICTORY_RELAY_EACH",
+      "label": "Relay Each",
+      "desc": "Documented option for this port.",
+      "kind": "Env",
+      "default": "",
+      "value": "",
+      "section": "Options"
+    },
+    {
+      "key": "VICTORY_TABLED_BITS",
+      "label": "Tabled Bits",
+      "desc": "Documented option for this port.",
+      "kind": "Env",
+      "default": "",
+      "value": "",
+      "section": "Options"
+    }
+  ],
+  "writable": [
+    "*.log",
+    "*.cfg",
+    "*.json"
+  ],
+  "shaderPrep": {
+    "exe": "game\\victory.exe",
+    "args": "warm \"{gameDir}\""
+  },
+  "notes": "NVIDIA fork tuned for 4 GB of video memory and 16 GB of RAM. The release is one victory.exe: it runs the game with 'run <game exe> --execute' and warms shaders with 'warm <game folder>'.",
+  "saves": "%LOCALAPPDATA%/victory/data/7952987A/saves"
+}
