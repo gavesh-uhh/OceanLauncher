@@ -12,6 +12,7 @@ fn embedded_icon(path: &str) -> Option<&'static [u8]> {
         "icons/arrow-left.svg" => Some(include_bytes!("../../assets/icons/arrow-left.svg")),
         "icons/arrow-up-right.svg" => Some(include_bytes!("../../assets/icons/arrow-up-right.svg")),
         "icons/check.svg" => Some(include_bytes!("../../assets/icons/check.svg")),
+        "icons/controller.svg" => Some(include_bytes!("../../assets/icons/controller.svg")),
         "icons/download.svg" => Some(include_bytes!("../../assets/icons/download.svg")),
         "icons/folder.svg" => Some(include_bytes!("../../assets/icons/folder.svg")),
         "icons/github.svg" => Some(include_bytes!("../../assets/icons/github.svg")),

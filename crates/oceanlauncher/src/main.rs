@@ -73,6 +73,7 @@ fn run_diag() -> ExitCode {
     println!("ports:      {} total ({} installed: {:?}, vodka_installed={vodka_installed}) in {ports_ms:.1} ms", ports.rows.len(), installed.len(), installed);
     println!("sessions:   {} total in {sess_ms:.1} ms", sessions.reports.len());
     println!("wallpapers: {} sets", wallpapers.len());
+    println!("controller: {}", ocean_platform::controller_connected());
     if let Some((s, b, p)) = wall_dims {
         println!("wall_dec:   sharp={s:?} menu_blur={b:?} play_blur={p:?} in {wall_ms:.1} ms");
     } else {

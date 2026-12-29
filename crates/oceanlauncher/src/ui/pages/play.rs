@@ -1,7 +1,7 @@
 //! PLAY front screen — pure full-bleed HD GTA VI wallpaper + one sharp 0px PLAY button.
 
 use gpui::prelude::*;
-use gpui::{AnyElement, Context, FontWeight, div, px, rgb};
+use gpui::{AnyElement, Context, FontWeight, div, px, rgb, rgba, svg};
 
 use super::super::app::OceanApp;
 use super::super::theme::{self, colors};
@@ -52,17 +52,45 @@ pub fn render(app: &OceanApp, cx: &mut Context<OceanApp>) -> AnyElement {
                     ),
             )
             .child(
-                widgets::gta_play_cta("front-play-cta", label, is_running).on_click(cx.listener(
-                    move |this, _, _, cx| {
-                        if is_running {
-                            this.stop_port(pid.clone(), cx);
-                        } else if row.installed {
-                            this.launch_port(pid.clone(), cx);
-                        } else {
-                            this.install_port(pid.clone(), cx);
-                        }
-                    },
-                )),
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(10.0))
+                    .child(
+                        widgets::gta_play_cta("front-play-cta", label, is_running).on_click(
+                            cx.listener(move |this, _, _, cx| {
+                                if is_running {
+                                    this.stop_port(pid.clone(), cx);
+                                } else if row.installed {
+                                    this.launch_port(pid.clone(), cx);
+                                } else {
+                                    this.install_port(pid.clone(), cx);
+                                }
+                            }),
+                        ),
+                    )
+                    .when(app.controller_connected, |el| {
+                        el.child(
+                            div()
+                                .id("front-controller-badge")
+                                .aria_label("Controller connected")
+                                .h(px(48.0))
+                                .px(px(14.0))
+                                .flex()
+                                .items_center()
+                                .gap(px(8.0))
+                                .bg(rgba(colors::TAB_INACTIVE_BG))
+                                .border_1()
+                                .border_color(rgba(colors::HAIRLINE_STRONG))
+                                .child(
+                                    svg()
+                                        .path("icons/controller.svg")
+                                        .size(px(22.0))
+                                        .text_color(rgb(colors::INK_WHITE)),
+                                )
+                                .child(div().size(px(5.0)).bg(rgb(colors::ACCENT_CYAN))),
+                        )
+                    }),
             )
             .when_some(progress, |el, pct| {
                 el.child(

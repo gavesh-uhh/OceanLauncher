@@ -196,6 +196,11 @@ impl OceanApp {
                                     app.running_ports.insert(row.id.clone());
                                 }
                             }
+                            let pad = ocean_platform::controller_connected();
+                            if pad != app.controller_connected {
+                                app.controller_connected = pad;
+                                changed = true;
+                            }
                             if prev_count != app.running_ports.len() || app.console_open {
                                 changed = true;
                             }

@@ -230,6 +230,176 @@ pub fn resume_process(pid: u32) -> Result<(), String> {
     }
 }
 
+/// Returns `true` when at least one game controller (HID gamepad/joystick or XInput) is connected.
+pub fn controller_connected() -> bool {
+    #[cfg(target_os = "windows")]
+    {
+        win_gamepad::any_connected()
+    }
+    #[cfg(target_os = "linux")]
+    {
+        std::fs::read_dir("/dev/input")
+            .ok()
+            .into_iter()
+            .flatten()
+            .flatten()
+            .any(|entry| {
+                entry
+                    .file_name()
+                    .to_str()
+                    .is_some_and(|name| name.starts_with("js"))
+            })
+    }
+}
+
+#[cfg(target_os = "windows")]
+#[allow(unsafe_code)]
+mod win_gamepad {
+    use core::ffi::{c_char, c_void};
+
+    const RIM_TYPEHID: u32 = 2;
+    const RIDI_DEVICEINFO: u32 = 0x2000_000B;
+    const HID_USAGE_PAGE_GENERIC: u16 = 0x01;
+    const HID_USAGE_GENERIC_JOYSTICK: u16 = 0x04;
+    const HID_USAGE_GENERIC_GAMEPAD: u16 = 0x05;
+
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    struct RawInputDeviceList {
+        h_device: *mut c_void,
+        dw_type: u32,
+    }
+
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    struct RidDeviceInfoHid {
+        dw_vendor_id: u32,
+        dw_product_id: u32,
+        dw_version_number: u32,
+        us_usage_page: u16,
+        us_usage: u16,
+    }
+
+    // Exact Win64 ABI size: 4 (cbSize) + 4 (dwType) + 16 (hid) + 8 (pad to max union member 24) = 32 bytes.
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    struct RidDeviceInfo {
+        cb_size: u32,
+        dw_type: u32,
+        hid: RidDeviceInfoHid,
+        _pad: [u8; 8],
+    }
+
+    #[link(name = "user32")]
+    unsafe extern "system" {
+        fn GetRawInputDeviceList(
+            p_raw_input_device_list: *mut RawInputDeviceList,
+            pui_num_devices: *mut u32,
+            cb_size: u32,
+        ) -> u32;
+        fn GetRawInputDeviceInfoW(
+            h_device: *mut c_void,
+            ui_command: u32,
+            p_data: *mut c_void,
+            pcb_size: *mut u32,
+        ) -> u32;
+    }
+
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn LoadLibraryA(lp_lib_file_name: *const c_char) -> *mut c_void;
+        fn GetProcAddress(h_module: *mut c_void, lp_proc_name: *const c_char) -> *mut c_void;
+        fn FreeLibrary(h_lib_module: *mut c_void) -> i32;
+    }
+
+    type XInputGetStateFn = unsafe extern "system" fn(u32, *mut u8) -> u32;
+
+    fn any_raw_hid_gamepad() -> bool {
+        let mut count: u32 = 0;
+        let elem_size = core::mem::size_of::<RawInputDeviceList>() as u32;
+        let rc = unsafe { GetRawInputDeviceList(core::ptr::null_mut(), &mut count, elem_size) };
+        if rc == u32::MAX || count == 0 {
+            return false;
+        }
+        let mut list = vec![
+            RawInputDeviceList {
+                h_device: core::ptr::null_mut(),
+                dw_type: 0,
+            };
+            count as usize
+        ];
+        let got = unsafe { GetRawInputDeviceList(list.as_mut_ptr(), &mut count, elem_size) };
+        if got == u32::MAX {
+            return false;
+        }
+        let n = (got as usize).min(list.len());
+        let info_size = core::mem::size_of::<RidDeviceInfo>() as u32;
+        for dev in &list[..n] {
+            if dev.dw_type != RIM_TYPEHID || dev.h_device.is_null() {
+                continue;
+            }
+            let mut info = RidDeviceInfo {
+                cb_size: info_size,
+                dw_type: 0,
+                hid: RidDeviceInfoHid {
+                    dw_vendor_id: 0,
+                    dw_product_id: 0,
+                    dw_version_number: 0,
+                    us_usage_page: 0,
+                    us_usage: 0,
+                },
+                _pad: [0; 8],
+            };
+            let mut sz = info_size;
+            let res = unsafe {
+                GetRawInputDeviceInfoW(
+                    dev.h_device,
+                    RIDI_DEVICEINFO,
+                    (&mut info as *mut RidDeviceInfo).cast::<c_void>(),
+                    &mut sz,
+                )
+            };
+            if res != u32::MAX
+                && res > 0
+                && info.hid.us_usage_page == HID_USAGE_PAGE_GENERIC
+                && matches!(
+                    info.hid.us_usage,
+                    HID_USAGE_GENERIC_JOYSTICK | HID_USAGE_GENERIC_GAMEPAD
+                )
+            {
+                return true;
+            }
+        }
+        false
+    }
+
+    fn any_xinput_gamepad() -> bool {
+        let dll = unsafe { LoadLibraryA(c"xinput1_4.dll".as_ptr()) };
+        if dll.is_null() {
+            return false;
+        }
+        let mut found = false;
+        let sym = unsafe { GetProcAddress(dll, c"XInputGetState".as_ptr()) };
+        if !sym.is_null() {
+            // SAFETY: XInputGetState signature is `DWORD WINAPI XInputGetState(DWORD, XINPUT_STATE*)`.
+            let get_state: XInputGetStateFn = unsafe { core::mem::transmute(sym) };
+            let mut state = [0u8; 16];
+            for user_index in 0..4u32 {
+                if unsafe { get_state(user_index, state.as_mut_ptr()) } == 0 {
+                    found = true;
+                    break;
+                }
+            }
+        }
+        unsafe { FreeLibrary(dll) };
+        found
+    }
+
+    pub fn any_connected() -> bool {
+        any_raw_hid_gamepad() || any_xinput_gamepad()
+    }
+}
+
 #[cfg(target_os = "windows")]
 #[allow(unsafe_code)]
 mod win_suspend {
@@ -348,5 +518,10 @@ mod tests {
 
         let _ = child.kill();
         let _ = child.wait();
+    }
+
+    #[test]
+    fn controller_probe_runs_without_panicking() {
+        let _ = controller_connected();
     }
 }

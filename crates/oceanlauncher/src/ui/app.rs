@@ -71,6 +71,7 @@ pub struct OceanApp {
     pub active_task: Option<(String, String, Option<f64>)>,
     pub port_progress: HashMap<String, f64>,
     pub running_ports: HashSet<String>,
+    pub controller_connected: bool,
     pub log_lines: Vec<String>,
 
     pub tx: Sender<AppEvent>,
@@ -163,6 +164,7 @@ impl OceanApp {
             active_task: None,
             port_progress: HashMap::new(),
             running_ports: HashSet::new(),
+            controller_connected: ocean_platform::controller_connected(),
             log_lines: Vec::new(),
             tx,
             rx,
