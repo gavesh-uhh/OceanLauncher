@@ -196,9 +196,9 @@ impl OceanApp {
                                     app.running_ports.insert(row.id.clone());
                                 }
                             }
-                            let pad = ocean_platform::controller_connected();
-                            if pad != app.controller_connected {
-                                app.controller_connected = pad;
+                            let pad = ocean_platform::detected_controller();
+                            if pad != app.controller {
+                                app.controller = pad;
                                 changed = true;
                             }
                             if prev_count != app.running_ports.len() || app.console_open {
@@ -312,6 +312,13 @@ impl OceanApp {
             let res = install::repair_links(&local_root, &settings, &port_id, &recipe, &rep);
             rep.done(res, RefreshKind::Ports);
         });
+    }
+
+    pub fn open_donate(&mut self, cx: &mut Context<Self>) {
+        match ocean_platform::open_url("https://buymeacoffee.com/gaveshsaparamadu") {
+            Ok(()) => self.show_toast("Opening buymeacoffee.com/gaveshsaparamadu...", true, cx),
+            Err(err) => self.show_toast(err, false, cx),
+        }
     }
 
     pub fn open_port_folder(&mut self, port_id: &str, cx: &mut Context<Self>) {

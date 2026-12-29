@@ -1,11 +1,27 @@
 //! PLAY front screen — pure full-bleed HD GTA VI wallpaper + one sharp 0px PLAY button.
 
+use std::time::Duration;
+
 use gpui::prelude::*;
-use gpui::{AnyElement, Context, FontWeight, div, px, rgb, rgba, svg};
+use gpui::{
+    Animation, AnimationExt as _, AnyElement, Context, FontWeight, bounce, div, ease_in_out, px,
+    rgb, svg,
+};
+use ocean_platform::ControllerKind;
 
 use super::super::app::OceanApp;
 use super::super::theme::{self, colors};
 use super::super::widgets;
+
+fn controller_icon_path(kind: ControllerKind) -> &'static str {
+    match kind {
+        ControllerKind::DualShock => "icons/controller-dualshock.svg",
+        ControllerKind::DualSense => "icons/controller-dualsense.svg",
+        ControllerKind::Xbox => "icons/controller-xbox.svg",
+        ControllerKind::Nintendo => "icons/controller-switch.svg",
+        ControllerKind::Generic => "icons/controller-generic.svg",
+    }
+}
 
 pub fn render(app: &OceanApp, cx: &mut Context<OceanApp>) -> AnyElement {
     let active = app.active_port_row().cloned();
@@ -55,7 +71,7 @@ pub fn render(app: &OceanApp, cx: &mut Context<OceanApp>) -> AnyElement {
                 div()
                     .flex()
                     .items_center()
-                    .gap(px(10.0))
+                    .gap(px(18.0))
                     .child(
                         widgets::gta_play_cta("front-play-cta", label, is_running).on_click(
                             cx.listener(move |this, _, _, cx| {
@@ -69,26 +85,28 @@ pub fn render(app: &OceanApp, cx: &mut Context<OceanApp>) -> AnyElement {
                             }),
                         ),
                     )
-                    .when(app.controller_connected, |el| {
+                    .when_some(app.controller, |el, kind| {
                         el.child(
                             div()
-                                .id("front-controller-badge")
-                                .aria_label("Controller connected")
-                                .h(px(48.0))
-                                .px(px(14.0))
+                                .id("front-controller-icon")
+                                .aria_label(format!("{} connected", kind.label()))
                                 .flex()
                                 .items_center()
-                                .gap(px(8.0))
-                                .bg(rgba(colors::TAB_INACTIVE_BG))
-                                .border_1()
-                                .border_color(rgba(colors::HAIRLINE_STRONG))
+                                .justify_center()
                                 .child(
                                     svg()
-                                        .path("icons/controller.svg")
-                                        .size(px(22.0))
+                                        .path(controller_icon_path(kind))
+                                        .size(px(30.0))
                                         .text_color(rgb(colors::INK_WHITE)),
                                 )
-                                .child(div().size(px(5.0)).bg(rgb(colors::ACCENT_CYAN))),
+                                .with_animation(
+                                    "controller-pulse",
+                                    Animation::new(Duration::from_millis(2400))
+                                        .repeat()
+                                        .with_easing(bounce(ease_in_out))
+                                        .with_max_fps(30.0),
+                                    |el, t| el.opacity(1.0 - 0.40 * t),
+                                ),
                         )
                     }),
             )

@@ -95,6 +95,10 @@ To use an existing Chrome install instead of letting Remotion download one, pass
 
 Put an empty `portable.txt` next to the binary to store everything in `./data/` instead.
 
+## Support
+
+If OceanLauncher saves you time, you can support it on [Buy Me a Coffee](https://buymeacoffee.com/gaveshsaparamadu).
+
 ## Contributing
 
 See [`CONTRIBUTING.md`](CONTRIBUTING.md) for crate boundaries, the `unsafe_code = "deny"` rule, and local checks.

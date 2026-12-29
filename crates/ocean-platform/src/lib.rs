@@ -230,26 +230,80 @@ pub fn resume_process(pid: u32) -> Result<(), String> {
     }
 }
 
-/// Returns `true` when at least one game controller (HID gamepad/joystick or XInput) is connected.
-pub fn controller_connected() -> bool {
+/// Recognized game controller family for displaying the matching silhouette icon.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ControllerKind {
+    DualShock,
+    DualSense,
+    Xbox,
+    Nintendo,
+    Generic,
+}
+
+impl ControllerKind {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::DualShock => "DualShock",
+            Self::DualSense => "DualSense",
+            Self::Xbox => "Xbox",
+            Self::Nintendo => "Nintendo",
+            Self::Generic => "Controller",
+        }
+    }
+}
+
+/// Classifies a USB/Bluetooth HID gamepad by `(vendor_id, product_id)`.
+pub fn classify_controller(vid: u32, pid: u32) -> ControllerKind {
+    match vid {
+        0x054C => match pid {
+            0x0CE6 | 0x0DF2 => ControllerKind::DualSense,
+            _ => ControllerKind::DualShock,
+        },
+        0x045E | 0x0E6F | 0x20D6 | 0x0738 | 0x24C6 => ControllerKind::Xbox,
+        0x057E => ControllerKind::Nintendo,
+        _ => ControllerKind::Generic,
+    }
+}
+
+/// Returns the connected controller family (preferring specific brands over generic HID).
+pub fn detected_controller() -> Option<ControllerKind> {
     #[cfg(target_os = "windows")]
     {
-        win_gamepad::any_connected()
+        win_gamepad::detect()
     }
     #[cfg(target_os = "linux")]
     {
-        std::fs::read_dir("/dev/input")
-            .ok()
-            .into_iter()
-            .flatten()
-            .flatten()
-            .any(|entry| {
-                entry
-                    .file_name()
-                    .to_str()
-                    .is_some_and(|name| name.starts_with("js"))
-            })
+        let Ok(entries) = std::fs::read_dir("/sys/class/input") else {
+            return None;
+        };
+        let mut best: Option<ControllerKind> = None;
+        for entry in entries.flatten() {
+            let name = entry.file_name();
+            if !name.to_str().is_some_and(|n| n.starts_with("js")) {
+                continue;
+            }
+            let id_dir = entry.path().join("device").join("id");
+            let vid = std::fs::read_to_string(id_dir.join("vendor"))
+                .ok()
+                .and_then(|s| u32::from_str_radix(s.trim(), 16).ok())
+                .unwrap_or(0);
+            let pid = std::fs::read_to_string(id_dir.join("product"))
+                .ok()
+                .and_then(|s| u32::from_str_radix(s.trim(), 16).ok())
+                .unwrap_or(0);
+            let kind = classify_controller(vid, pid);
+            if kind != ControllerKind::Generic {
+                return Some(kind);
+            }
+            best = Some(kind);
+        }
+        best
     }
+}
+
+/// Returns `true` when at least one game controller (HID gamepad/joystick or XInput) is connected.
+pub fn controller_connected() -> bool {
+    detected_controller().is_some()
 }
 
 #[cfg(target_os = "windows")]
@@ -314,12 +368,12 @@ mod win_gamepad {
 
     type XInputGetStateFn = unsafe extern "system" fn(u32, *mut u8) -> u32;
 
-    fn any_raw_hid_gamepad() -> bool {
+    fn detect_raw_hid_gamepad() -> Option<super::ControllerKind> {
         let mut count: u32 = 0;
         let elem_size = core::mem::size_of::<RawInputDeviceList>() as u32;
         let rc = unsafe { GetRawInputDeviceList(core::ptr::null_mut(), &mut count, elem_size) };
         if rc == u32::MAX || count == 0 {
-            return false;
+            return None;
         }
         let mut list = vec![
             RawInputDeviceList {
@@ -330,10 +384,11 @@ mod win_gamepad {
         ];
         let got = unsafe { GetRawInputDeviceList(list.as_mut_ptr(), &mut count, elem_size) };
         if got == u32::MAX {
-            return false;
+            return None;
         }
         let n = (got as usize).min(list.len());
         let info_size = core::mem::size_of::<RidDeviceInfo>() as u32;
+        let mut fallback: Option<super::ControllerKind> = None;
         for dev in &list[..n] {
             if dev.dw_type != RIM_TYPEHID || dev.h_device.is_null() {
                 continue;
@@ -367,10 +422,14 @@ mod win_gamepad {
                     HID_USAGE_GENERIC_JOYSTICK | HID_USAGE_GENERIC_GAMEPAD
                 )
             {
-                return true;
+                let kind = super::classify_controller(info.hid.dw_vendor_id, info.hid.dw_product_id);
+                if kind != super::ControllerKind::Generic {
+                    return Some(kind);
+                }
+                fallback = Some(kind);
             }
         }
-        false
+        fallback
     }
 
     fn any_xinput_gamepad() -> bool {
@@ -395,8 +454,11 @@ mod win_gamepad {
         found
     }
 
-    pub fn any_connected() -> bool {
-        any_raw_hid_gamepad() || any_xinput_gamepad()
+    pub fn detect() -> Option<super::ControllerKind> {
+        if let Some(kind) = detect_raw_hid_gamepad() {
+            return Some(kind);
+        }
+        any_xinput_gamepad().then_some(super::ControllerKind::Xbox)
     }
 }
 
@@ -522,6 +584,18 @@ mod tests {
 
     #[test]
     fn controller_probe_runs_without_panicking() {
+        let _ = detected_controller();
         let _ = controller_connected();
+    }
+
+    #[test]
+    fn classifies_controller_families_by_vid_pid() {
+        assert_eq!(classify_controller(0x054C, 0x09CC), ControllerKind::DualShock);
+        assert_eq!(classify_controller(0x054C, 0x05C4), ControllerKind::DualShock);
+        assert_eq!(classify_controller(0x054C, 0x0CE6), ControllerKind::DualSense);
+        assert_eq!(classify_controller(0x054C, 0x0DF2), ControllerKind::DualSense);
+        assert_eq!(classify_controller(0x045E, 0x0B12), ControllerKind::Xbox);
+        assert_eq!(classify_controller(0x057E, 0x2009), ControllerKind::Nintendo);
+        assert_eq!(classify_controller(0x2DC8, 0x3106), ControllerKind::Generic);
     }
 }

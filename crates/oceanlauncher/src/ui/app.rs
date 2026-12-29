@@ -71,7 +71,8 @@ pub struct OceanApp {
     pub active_task: Option<(String, String, Option<f64>)>,
     pub port_progress: HashMap<String, f64>,
     pub running_ports: HashSet<String>,
-    pub controller_connected: bool,
+    pub controller: Option<ocean_platform::ControllerKind>,
+    pub show_donate_banner: bool,
     pub log_lines: Vec<String>,
 
     pub tx: Sender<AppEvent>,
@@ -164,7 +165,8 @@ impl OceanApp {
             active_task: None,
             port_progress: HashMap::new(),
             running_ports: HashSet::new(),
-            controller_connected: ocean_platform::controller_connected(),
+            controller: ocean_platform::detected_controller(),
+            show_donate_banner: true,
             log_lines: Vec::new(),
             tx,
             rx,
@@ -636,36 +638,109 @@ impl OceanApp {
             .into_any_element()
     }
 
+    fn render_donate_banner(&self, cx: &mut Context<Self>) -> AnyElement {
+        div()
+            .id("donate-banner")
+            .h(px(28.0))
+            .flex()
+            .items_center()
+            .bg(rgba(colors::TAB_INACTIVE_BG))
+            .border_1()
+            .border_color(rgba(colors::HAIRLINE))
+            .child(
+                div()
+                    .id("donate-banner-link")
+                    .role(Role::Button)
+                    .aria_label("Support OceanLauncher on Buy Me a Coffee")
+                    .cursor_pointer()
+                    .h_full()
+                    .px(px(12.0))
+                    .flex()
+                    .items_center()
+                    .gap(px(8.0))
+                    .hover(|s| s.bg(rgba(colors::TAB_INACTIVE_HOVER)))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.open_donate(cx);
+                    }))
+                    .child(div().size(px(6.0)).bg(rgb(colors::WARN_AMBER)))
+                    .child(
+                        div()
+                            .font_family(theme::display())
+                            .text_size(px(11.5))
+                            .font_weight(FontWeight::BOLD)
+                            .text_color(rgb(colors::INK_SOFT))
+                            .child("SUPPORT OCEANLAUNCHER"),
+                    )
+                    .child(
+                        div()
+                            .font_family(theme::display())
+                            .text_size(px(11.5))
+                            .font_weight(FontWeight::BOLD)
+                            .text_color(rgb(colors::INK_WHITE))
+                            .child("DONATE"),
+                    )
+                    .child(
+                        svg()
+                            .path("icons/arrow-up-right.svg")
+                            .size(px(11.0))
+                            .text_color(rgb(colors::INK_WHITE)),
+                    ),
+            )
+            .child(div().w(px(1.0)).h_full().bg(rgba(colors::HAIRLINE)))
+            .child(
+                div()
+                    .id("donate-banner-dismiss")
+                    .role(Role::Button)
+                    .aria_label("Dismiss")
+                    .cursor_pointer()
+                    .w(px(26.0))
+                    .h_full()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .hover(|s| s.bg(rgba(colors::TAB_INACTIVE_HOVER)))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.show_donate_banner = false;
+                        cx.notify();
+                    }))
+                    .child(
+                        svg()
+                            .path("icons/win-close.svg")
+                            .size(px(9.0))
+                            .text_color(rgb(colors::INK_MUTED)),
+                    ),
+            )
+            .into_any_element()
+    }
+
     fn render_bottom_bar(&self, cx: &mut Context<Self>) -> AnyElement {
-        // Left: subtle status / progress / toast only when relevant (zero clutter!)
-        let left: AnyElement = if let Some((_task, detail, pct)) = &self.active_task {
+        // Left: session-dismissable donate banner + subtle status / progress / toast
+        let mut left = div().flex().items_center().gap(px(14.0));
+        if self.show_donate_banner {
+            left = left.child(self.render_donate_banner(cx));
+        }
+        if let Some((_task, detail, pct)) = &self.active_task {
             let pct_txt = pct.map(|p| format!("{p:.0}%  ")).unwrap_or_default();
-            div()
-                .flex()
-                .items_center()
-                .gap(px(10.0))
-                .child(
-                    div()
-                        .font_family(theme::mono())
-                        .text_size(px(12.0))
-                        .text_color(rgb(colors::INK_WHITE))
-                        .child(format!("{pct_txt}{detail}")),
-                )
-                .into_any_element()
+            left = left.child(
+                div()
+                    .font_family(theme::mono())
+                    .text_size(px(12.0))
+                    .text_color(rgb(colors::INK_WHITE))
+                    .child(format!("{pct_txt}{detail}")),
+            );
         } else if let Some(toast) = &self.toast {
-            div()
-                .font_family(theme::body())
-                .text_size(px(12.5))
-                .text_color(rgb(if toast.ok {
-                    colors::INK_SOFT
-                } else {
-                    colors::DANGER_RED
-                }))
-                .child(toast.text.clone())
-                .into_any_element()
-        } else {
-            div().into_any_element()
-        };
+            left = left.child(
+                div()
+                    .font_family(theme::body())
+                    .text_size(px(12.5))
+                    .text_color(rgb(if toast.ok {
+                        colors::INK_SOFT
+                    } else {
+                        colors::DANGER_RED
+                    }))
+                    .child(toast.text.clone()),
+            );
+        }
 
         // Right: contextual GTA VI button prompts
         let mut prompts = div().flex().items_center().gap(px(20.0));

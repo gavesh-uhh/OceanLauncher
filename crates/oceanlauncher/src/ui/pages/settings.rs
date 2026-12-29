@@ -118,6 +118,7 @@ fn activate_item(app: &mut OceanApp, id: &str, cx: &mut Context<OceanApp>) {
         }
         "reduceMotion" => {
             let v = app.snapshot.settings.reduce_motion();
+            cx.set_reduce_motion(!v);
             app.save_setting("reduceMotion", json!(!v), cx);
         }
         _ => {}
