@@ -95,6 +95,26 @@ pub struct OceanApp {
     pub active_preset_id: String,
     pub custom_preset: ocean_services::presets::TuningConfig,
 
+    // #3 Runtime Manager
+    pub runtimes: Vec<ocean_services::runtimes::RuntimeStatus>,
+
+    // #4 settings.ini Visual Editor
+    pub ini_values: std::collections::BTreeMap<String, String>,
+    pub ini_path: Option<PathBuf>,
+    pub ini_has_backup: bool,
+
+    // #6 Self-Update Check
+    pub available_update: Option<ocean_services::updates::UpdateInfo>,
+    pub update_checking: bool,
+    pub update_error: Option<String>,
+
+    // #7 Session Compare Baseline
+    pub compare_baseline_session: Option<String>,
+
+    // #9 Crash / Log Analyzer
+    pub log_analysis: Option<ocean_services::log_analyzer::LogAnalysis>,
+    pub last_exit_code: Option<i64>,
+
     pub ports_filter: PortsFilter,
     pub ports_sort: PortsSort,
     pub ports_search: String,
@@ -197,6 +217,26 @@ impl OceanApp {
         let save_editor_keys_ok =
             ocean_services::save_editor::load_keys(&snapshot.local_root).is_some();
 
+        let ini_path = ocean_services::presets::game_settings_ini_path();
+        let ini_values = ini_path
+            .as_deref()
+            .map(ocean_services::ini_editor::load_ini_map)
+            .unwrap_or_default();
+        let ini_has_backup = ini_path
+            .as_deref()
+            .is_some_and(|p| ocean_services::ini_editor::backup_path_for(p).is_file());
+        let runtimes = selected_port
+            .as_deref()
+            .map(|pid| {
+                let app_dir = ocean_services::store::app_dir(
+                    &snapshot.local_root,
+                    &snapshot.settings,
+                    pid,
+                );
+                ocean_services::runtimes::scan_port_runtimes(&app_dir)
+            })
+            .unwrap_or_default();
+
         let intro_phase = if snapshot.settings.reduce_motion() {
             IntroPhase::Done
         } else {
@@ -228,6 +268,16 @@ impl OceanApp {
             save_editor_busy: false,
             active_preset_id,
             custom_preset,
+            runtimes,
+            ini_values,
+            ini_path,
+            ini_has_backup,
+            available_update: None,
+            update_checking: false,
+            update_error: None,
+            compare_baseline_session: None,
+            log_analysis: None,
+            last_exit_code: None,
             ports_filter: PortsFilter::All,
             ports_sort: PortsSort::Fit,
             ports_search: String::new(),
@@ -276,14 +326,21 @@ impl OceanApp {
         self.search_focus = None;
         if self.active_tab != tab {
             self.active_tab = tab;
+            if tab == Tab::Ports {
+                self.refresh_runtimes();
+            }
             if tab == Tab::Saves {
                 self.reload_saves_async(cx);
                 if self.saves_section == SavesSection::Editor {
                     self.reload_save_editor_async(cx);
                 }
             }
-            if tab == Tab::Settings && self.deps.is_empty() && !self.deps_loading {
-                self.check_deps_async(false, cx);
+            if tab == Tab::Settings {
+                self.refresh_runtimes();
+                self.reload_ini_values();
+                if self.deps.is_empty() && !self.deps_loading {
+                    self.check_deps_async(false, cx);
+                }
             }
         }
         cx.notify();
@@ -460,6 +517,8 @@ impl OceanApp {
                         self.stop_port(snap.port_id, cx);
                     }
                 }
+            } else if key == "a" {
+                self.analyze_current_log(cx);
             }
             return;
         }
@@ -528,6 +587,12 @@ impl OceanApp {
                             self.launch_port(row.id, cx);
                         } else {
                             self.install_port(row.id, cx);
+                        }
+                    }
+                } else if key == "s" {
+                    if let Some(row) = self.active_port_row().cloned() {
+                        if row.installed {
+                            self.create_port_shortcut(row.id, row.name, cx);
                         }
                     }
                 }
@@ -921,12 +986,54 @@ impl OceanApp {
     }
 
     fn render_bottom_bar(&self, cx: &mut Context<Self>) -> AnyElement {
-        // Left: session-dismissable donate banner, GitHub link button, and subtle status / progress / toast
+        // Left: session-dismissable donate banner, GitHub link button, update badge, and subtle status / progress / toast
         let mut left = div().flex().items_center().gap(px(8.0));
         if self.show_donate_banner {
             left = left.child(self.render_donate_banner(cx));
         }
         left = left.child(self.render_github_button(cx));
+        if let Some(upd) = self.available_update.as_ref().filter(|u| u.has_update) {
+            let label = format!("UPDATE v{}", upd.latest_version);
+            left = left.child(
+                div()
+                    .id("update-available-badge")
+                    .role(Role::Button)
+                    .aria_label(label.clone())
+                    .cursor_pointer()
+                    .h(px(28.0))
+                    .px(px(12.0))
+                    .flex()
+                    .items_center()
+                    .gap(px(7.0))
+                    .bg(rgba(0x00F5FF22))
+                    .border_1()
+                    .border_color(rgba(0x00F5FFAA))
+                    .hover(|s| s.bg(rgba(0x00F5FF38)))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.open_update_release(cx);
+                    }))
+                    .child(
+                        svg()
+                            .path("icons/download.svg")
+                            .size(px(12.0))
+                            .text_color(rgb(colors::ACCENT_CYAN)),
+                    )
+                    .child(
+                        div()
+                            .font_family(theme::display())
+                            .text_size(px(11.5))
+                            .font_weight(FontWeight::BOLD)
+                            .text_color(rgb(colors::INK_WHITE))
+                            .child(label),
+                    )
+                    .child(
+                        svg()
+                            .path("icons/arrow-up-right.svg")
+                            .size(px(11.0))
+                            .text_color(rgb(colors::ACCENT_CYAN)),
+                    ),
+            );
+        }
         if let Some((_task, detail, pct)) = &self.active_task {
             let pct_txt = pct.map(|p| format!("{p:.0}%  ")).unwrap_or_default();
             left = left.child(
@@ -977,15 +1084,38 @@ impl OceanApp {
                     ));
                 }
             }
-            prompts = prompts.child(widgets::gta_prompt("pr-back", "BACK", "ESC").on_click(
-                cx.listener(|this, _, _, cx| {
-                    this.console_open = false;
-                    cx.notify();
-                }),
-            ));
+            prompts = prompts
+                .child(
+                    widgets::gta_prompt("pr-analyze", "ANALYZE", "A").on_click(cx.listener(
+                        |this, _, _, cx| {
+                            this.analyze_current_log(cx);
+                        },
+                    )),
+                )
+                .child(widgets::gta_prompt("pr-back", "BACK", "ESC").on_click(cx.listener(
+                    |this, _, _, cx| {
+                        this.console_open = false;
+                        cx.notify();
+                    },
+                )));
         } else {
             match self.active_tab {
                 Tab::Play => {
+                    if let Some(row) = self.active_port_row().cloned()
+                        && row.installed
+                    {
+                        prompts = prompts.child(
+                            widgets::gta_prompt("pr-shortcut", "SHORTCUT", "S").on_click(
+                                cx.listener(move |this, _, _, cx| {
+                                    this.create_port_shortcut(
+                                        row.id.clone(),
+                                        row.name.clone(),
+                                        cx,
+                                    );
+                                }),
+                            ),
+                        );
+                    }
                     prompts = prompts
                         .child(widgets::gta_prompt("pr-wall", "WALLPAPER", "W").on_click(
                             cx.listener(|this, _, _, cx| this.cycle_wallpaper(cx)),
@@ -1025,6 +1155,15 @@ impl OceanApp {
                         ));
                 }
                 Tab::Sessions | Tab::Saves => {
+                    if self.active_tab == Tab::Sessions && self.sessions.reports.len() >= 2 {
+                        prompts = prompts.child(
+                            widgets::gta_prompt("pr-base", "BASELINE", "B").on_click(cx.listener(
+                                |this, _, _, cx| {
+                                    pages::sessions::handle_key(this, "b", cx);
+                                },
+                            )),
+                        );
+                    }
                     prompts = prompts
                         .child(widgets::gta_prompt("pr-ref", "REFRESH", "R").on_click(
                             cx.listener(|this, _, _, cx| {
@@ -1204,6 +1343,9 @@ impl Render for OceanApp {
                 self.ensure_wallpaper_loaded(next_idx, cx);
             }
             self.check_deps_async(false, cx);
+            if self.snapshot.settings.boolean("checkOnStart", true) {
+                self.check_app_update_async(false, cx);
+            }
             if self.ports.rows.is_empty() {
                 self.refresh_catalogue(cx);
             }

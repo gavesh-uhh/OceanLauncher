@@ -133,6 +133,18 @@ pub fn create_desktop_shortcut(
     args: &str,
     working_dir: &Path,
 ) -> Result<PathBuf, String> {
+    create_desktop_shortcut_with_icon(name, target, args, working_dir, None)
+}
+
+/// Creates a desktop shortcut with an optional custom icon file (`.ico` on Windows)
+/// and hidden/background launch style.
+pub fn create_desktop_shortcut_with_icon(
+    name: &str,
+    target: &Path,
+    args: &str,
+    working_dir: &Path,
+    icon: Option<&Path>,
+) -> Result<PathBuf, String> {
     let desktop = desktop_dir().ok_or_else(|| "could not find the Desktop folder".to_owned())?;
     let safe: String = name
         .chars()
@@ -145,15 +157,23 @@ pub fn create_desktop_shortcut(
     };
     #[cfg(target_os = "windows")]
     {
+        use std::os::windows::process::CommandExt;
+
         let link = desktop.join(format!("{safe}.lnk"));
         let script = "$s=(New-Object -ComObject WScript.Shell).CreateShortcut($env:OCEAN_LINK);\
-$s.TargetPath=$env:OCEAN_TARGET;$s.Arguments=$env:OCEAN_ARGS;$s.WorkingDirectory=$env:OCEAN_WORK; $s.Save()";
-        let status = std::process::Command::new("powershell")
-            .args(["-NoProfile", "-NonInteractive", "-Command", script])
+$s.TargetPath=$env:OCEAN_TARGET;$s.Arguments=$env:OCEAN_ARGS;$s.WorkingDirectory=$env:OCEAN_WORK;\
+$s.WindowStyle=7;if($env:OCEAN_ICON){$s.IconLocation=\"$env:OCEAN_ICON,0\"};$s.Save()";
+        let mut cmd = std::process::Command::new("powershell");
+        cmd.args(["-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-Command", script])
+            .creation_flags(0x0800_0000) // CREATE_NO_WINDOW
             .env("OCEAN_LINK", &link)
             .env("OCEAN_TARGET", target)
             .env("OCEAN_ARGS", args)
-            .env("OCEAN_WORK", working_dir)
+            .env("OCEAN_WORK", working_dir);
+        if let Some(icon_path) = icon {
+            cmd.env("OCEAN_ICON", icon_path);
+        }
+        let status = cmd
             .status()
             .map_err(|error| format!("could not run powershell: {error}"))?;
         if status.success() {
@@ -165,8 +185,11 @@ $s.TargetPath=$env:OCEAN_TARGET;$s.Arguments=$env:OCEAN_ARGS;$s.WorkingDirectory
     #[cfg(target_os = "linux")]
     {
         let file = desktop.join(format!("{safe}.desktop"));
+        let icon_line = icon
+            .map(|p| format!("Icon={}\n", p.display()))
+            .unwrap_or_default();
         let body = format!(
-            "[Desktop Entry]\nType=Application\nName={safe}\nExec=\"{}\" {args}\nPath={}\nTerminal=false\n",
+            "[Desktop Entry]\nType=Application\nName={safe}\nExec=\"{}\" {args}\nPath={}\n{icon_line}Terminal=false\n",
             target.display(),
             working_dir.display()
         );

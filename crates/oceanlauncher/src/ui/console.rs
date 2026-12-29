@@ -1,7 +1,8 @@
-//! CONSOLE full-screen blurred GTA VI telemetry & log view (zero dark side drawer).
+//! CONSOLE full-screen blurred GTA VI telemetry, log stream, and crash analyzer.
 
 use gpui::prelude::*;
-use gpui::{AnyElement, Context, div, px, rgb, rgba};
+use gpui::{AnyElement, Context, FontWeight, div, px, rgb, rgba};
+use ocean_services::log_analyzer::{self, FindingSeverity};
 
 use super::app::OceanApp;
 use super::theme::{self, colors};
@@ -10,6 +11,14 @@ use super::widgets;
 pub fn render(app: &OceanApp, cx: &mut Context<OceanApp>) -> AnyElement {
     let snap = ocean_services::console::snapshot();
     let is_running = snap.as_ref().is_some_and(|s| s.running);
+    let has_launch_log = app.active_port_row().is_some_and(|r| {
+        log_analyzer::find_latest_launch_log(
+            &app.snapshot.local_root,
+            &app.snapshot.settings,
+            &r.id,
+        )
+        .is_some()
+    });
 
     let mut lines: Vec<String> = if let Some(s) = &snap {
         s.lines.iter().rev().take(180).rev().cloned().collect()
@@ -17,7 +26,9 @@ pub fn render(app: &OceanApp, cx: &mut Context<OceanApp>) -> AnyElement {
         app.log_lines.iter().rev().take(180).rev().cloned().collect()
     };
     if lines.is_empty() {
-        lines.push("No live output yet. Launch a port to stream logs and frame telemetry.".to_owned());
+        lines.push(
+            "No live output yet. Launch a port to stream logs and frame telemetry.".to_owned(),
+        );
     }
 
     let left_col = div()
@@ -59,19 +70,52 @@ pub fn render(app: &OceanApp, cx: &mut Context<OceanApp>) -> AnyElement {
                 })),
         );
 
-    let right_col = if let Some(s) = &snap {
+    let mut action_btns = div().flex().flex_wrap().gap(px(10.0)).child(
+        widgets::gta_action_button("con-analyze", "ANALYZE LOG", !is_running, false).on_click(
+            cx.listener(|this, _, _, cx| {
+                this.analyze_current_log(cx);
+            }),
+        ),
+    );
+    if has_launch_log {
+        action_btns = action_btns.child(
+            widgets::gta_action_button("con-open-log", "OPEN LAUNCH.LOG", false, false).on_click(
+                cx.listener(|this, _, _, cx| {
+                    this.open_latest_launch_log(cx);
+                }),
+            ),
+        );
+    }
+    if is_running && let Some(s) = &snap {
+        let pid = s.port_id.clone();
+        action_btns = action_btns.child(
+            widgets::gta_action_button("con-stop", "STOP GAME", false, true).on_click(
+                cx.listener(move |this, _, _, cx| {
+                    this.stop_port(pid.clone(), cx);
+                }),
+            ),
+        );
+    }
+
+    let mut right_col = div()
+        .id("con-right-scroll")
+        .w(px(380.0))
+        .max_w(px(420.0))
+        .flex_shrink_0()
+        .h_full()
+        .min_h(px(0.0))
+        .overflow_y_scroll()
+        .pt(px(8.0))
+        .pr(px(8.0))
+        .flex()
+        .flex_col()
+        .gap(px(16.0));
+
+    if let Some(s) = &snap {
         let fps_vals = s.fps_samples.clone();
         let fps_max = s.fps_max.max(60.0);
-        let pid = s.port_id.clone();
 
-        div()
-            .w(px(360.0))
-            .max_w(px(400.0))
-            .flex_shrink_0()
-            .pt(px(8.0))
-            .flex()
-            .flex_col()
-            .gap(px(18.0))
+        right_col = right_col
             .child(widgets::gta_detail_header(s.port_name.to_uppercase()))
             .child(
                 div()
@@ -122,30 +166,91 @@ pub fn render(app: &OceanApp, cx: &mut Context<OceanApp>) -> AnyElement {
             .child(widgets::gta_detail_body(format!(
                 "{} lines  ·  {} warnings  ·  {} errors",
                 s.line_count, s.warn_count, s.error_count
-            )))
-            .when(is_running, |el| {
-                el.child(
-                    widgets::gta_action_button("con-stop", "STOP GAME", false, true)
-                        .w(px(160.0))
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.stop_port(pid.clone(), cx);
-                        })),
-                )
-            })
+            )));
     } else {
-        div()
-            .w(px(360.0))
-            .max_w(px(400.0))
-            .flex_shrink_0()
-            .pt(px(8.0))
-            .flex()
-            .flex_col()
-            .gap(px(14.0))
+        right_col = right_col
             .child(widgets::gta_detail_header("TELEMETRY"))
             .child(widgets::gta_detail_body(
                 "Launch any installed port from the PLAY screen to stream live frame rate, 1% lows, CPU, RAM and VRAM metrics here.",
-            ))
-    };
+            ));
+    }
+
+    right_col = right_col.child(action_btns);
+
+    if let Some(analysis) = &app.log_analysis {
+        let mut diag = div()
+            .pt(px(10.0))
+            .border_t_1()
+            .border_color(rgba(colors::HAIRLINE))
+            .flex()
+            .flex_col()
+            .gap(px(10.0))
+            .child(widgets::gta_detail_header("DIAGNOSIS"))
+            .child(widgets::gta_detail_body(format!(
+                "{} lines scanned  ·  {} errors  ·  {} warnings",
+                analysis.total_lines, analysis.error_lines, analysis.warn_lines
+            )));
+
+        if analysis.findings.is_empty() {
+            diag = diag.child(widgets::gta_detail_body(
+                "No log output available to analyze yet.",
+            ));
+        } else {
+            for finding in &analysis.findings {
+                let (tag, color) = match finding.severity {
+                    FindingSeverity::Error => ("ERROR", colors::DANGER_RED),
+                    FindingSeverity::Warning => ("WARN", colors::WARN_AMBER),
+                    FindingSeverity::Info => ("OK", colors::ACCENT_CYAN),
+                };
+                diag = diag.child(
+                    div()
+                        .pt(px(8.0))
+                        .border_t_1()
+                        .border_color(rgba(colors::HAIRLINE))
+                        .flex()
+                        .flex_col()
+                        .gap(px(4.0))
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(8.0))
+                                .child(
+                                    div()
+                                        .font_family(theme::display())
+                                        .text_size(px(10.5))
+                                        .font_weight(FontWeight::BOLD)
+                                        .text_color(rgb(color))
+                                        .child(tag),
+                                )
+                                .child(
+                                    div()
+                                        .font_family(theme::display())
+                                        .text_size(px(12.5))
+                                        .font_weight(FontWeight::BOLD)
+                                        .text_color(rgb(colors::INK_WHITE))
+                                        .child(finding.title),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .font_family(theme::mono())
+                                .text_size(px(10.5))
+                                .text_color(rgb(colors::INK_MUTED))
+                                .child(finding.detail.clone()),
+                        )
+                        .child(
+                            div()
+                                .font_family(theme::body())
+                                .text_size(px(12.0))
+                                .text_color(rgb(colors::INK_SOFT))
+                                .child(format!("Fix: {}", finding.fix)),
+                        ),
+                );
+            }
+        }
+        right_col = right_col.child(diag);
+    }
 
     div()
         .w_full()

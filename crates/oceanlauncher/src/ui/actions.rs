@@ -7,9 +7,11 @@ use gpui::Context;
 use serde_json::{Value, json};
 use ocean_services::progress::{AppEvent, RefreshKind, Reporter};
 use ocean_services::{
-    catalogue_sync, deps, install, option_menu, ports, presets, save_editor, saves_ops, sessions,
-    store,
+    catalogue_sync, deps, ini_editor, install, log_analyzer, option_menu, ports, presets,
+    runtimes, save_editor, saves_ops, sessions, shortcuts, store, updates,
 };
+
+const SHORTCUT_ICON_ICO: &[u8] = include_bytes!("../../assets/icons/gtavi-shortcut.ico");
 
 use super::app::OceanApp;
 use super::options::OptionsState;
@@ -50,6 +52,7 @@ impl OceanApp {
                     &self.snapshot.catalog,
                     assets,
                 );
+                self.refresh_runtimes();
             }
             RefreshKind::Sessions => {
                 self.sessions = sessions::SessionsSnapshot::load(root);
@@ -67,6 +70,7 @@ impl OceanApp {
                 );
                 self.sessions = sessions::SessionsSnapshot::load(root);
                 self.reload_saves();
+                self.refresh_runtimes();
             }
         }
     }
@@ -176,12 +180,30 @@ impl OceanApp {
                                     elapsed_secs,
                                     output,
                                 } => {
+                                    app.last_exit_code = Some(exit_code as i64);
                                     app.push_log(format!(
                                         "{port} exited with code {exit_code} after {elapsed_secs}s"
                                     ));
                                     if !output.trim().is_empty() {
-                                        app.push_log(output);
+                                        app.push_log(output.clone());
                                     }
+                                    let mut lines: Vec<String> = ocean_services::console::snapshot()
+                                        .map(|s| s.lines)
+                                        .unwrap_or_default();
+                                    for l in output.lines() {
+                                        lines.push(l.to_owned());
+                                    }
+                                    if lines.len() < 5
+                                        && let Some(log_path) = log_analyzer::find_latest_launch_log(
+                                            &app.snapshot.local_root,
+                                            &app.snapshot.settings,
+                                            &port,
+                                        )
+                                    {
+                                        lines.extend(log_analyzer::read_log_tail(&log_path, 400));
+                                    }
+                                    app.log_analysis =
+                                        Some(log_analyzer::analyze_log(&lines, Some(exit_code as i64)));
                                     app.show_toast(
                                         format!("{port} exited (code {exit_code})"),
                                         false,
@@ -335,6 +357,37 @@ impl OceanApp {
         match install::open_port_folder(&self.snapshot.local_root, &self.snapshot.settings, port_id) {
             Ok(msg) => self.show_toast(msg, true, cx),
             Err(err) => self.show_toast(err, false, cx),
+        }
+    }
+
+    pub fn create_port_shortcut(
+        &mut self,
+        port_id: String,
+        port_name: String,
+        cx: &mut Context<Self>,
+    ) {
+        let exe = match std::env::current_exe() {
+            Ok(p) => p,
+            Err(err) => {
+                self.show_toast(format!("Could not locate OceanLauncher binary: {err}"), false, cx);
+                return;
+            }
+        };
+        match shortcuts::create_port_shortcut(
+            &self.snapshot.local_root,
+            &exe,
+            &port_id,
+            &port_name,
+            SHORTCUT_ICON_ICO,
+        ) {
+            Ok(link_path) => {
+                let label = link_path
+                    .file_stem()
+                    .and_then(|s| s.to_str())
+                    .unwrap_or("Play GTA VI");
+                self.show_toast(format!("Created Desktop shortcut: {label}"), true, cx);
+            }
+            Err(err) => self.show_toast(format!("Shortcut failed: {err}"), false, cx),
         }
     }
 
@@ -900,5 +953,258 @@ impl OceanApp {
             });
         })
         .detach();
+    }
+
+    // -----------------------------------------------------------------------
+    // #3 Runtime Manager actions
+    // -----------------------------------------------------------------------
+
+    pub fn refresh_runtimes(&mut self) {
+        let Some(port) = self.active_port_row() else {
+            self.runtimes.clear();
+            return;
+        };
+        let app_dir = store::app_dir(&self.snapshot.local_root, &self.snapshot.settings, &port.id);
+        self.runtimes = runtimes::scan_port_runtimes(&app_dir);
+    }
+
+    pub fn import_runtime_dlls(&mut self, kind: runtimes::RuntimeKind, cx: &mut Context<Self>) {
+        let Some(port) = self.active_port_row().cloned() else {
+            self.show_toast("Select an installed port first", false, cx);
+            return;
+        };
+        let Some(files) = rfd::FileDialog::new()
+            .set_title(format!("Import {} DLL(s)", kind.name()))
+            .add_filter("DLL files", &["dll"])
+            .pick_files()
+        else {
+            return;
+        };
+        match runtimes::import_runtime_dlls(
+            &self.snapshot.local_root,
+            &self.snapshot.settings,
+            &port.id,
+            kind,
+            &files,
+        ) {
+            Ok(copied) => {
+                self.refresh_runtimes();
+                self.show_toast(
+                    format!("Imported {} DLL(s) into {}", copied.len(), kind.folder_name()),
+                    true,
+                    cx,
+                );
+            }
+            Err(err) => self.show_toast(format!("Import failed: {err}"), false, cx),
+        }
+    }
+
+    pub fn open_runtime_folder(&mut self, kind: runtimes::RuntimeKind, cx: &mut Context<Self>) {
+        let Some(port) = self.active_port_row().cloned() else {
+            self.show_toast("Select an installed port first", false, cx);
+            return;
+        };
+        let folder = store::app_dir(&self.snapshot.local_root, &self.snapshot.settings, &port.id)
+            .join(kind.folder_name());
+        if let Err(err) = std::fs::create_dir_all(&folder) {
+            self.show_toast(format!("Failed creating folder: {err}"), false, cx);
+            return;
+        }
+        if let Err(err) = ocean_platform::open_path(&folder) {
+            self.show_toast(err, false, cx);
+        }
+    }
+
+    // -----------------------------------------------------------------------
+    // #4 settings.ini Visual Editor actions
+    // -----------------------------------------------------------------------
+
+    pub fn reload_ini_values(&mut self) {
+        self.ini_path = presets::game_settings_ini_path();
+        if let Some(path) = self.ini_path.as_deref() {
+            self.ini_values = ini_editor::load_ini_map(path);
+            self.ini_has_backup = ini_editor::backup_path_for(path).is_file();
+        } else {
+            self.ini_values.clear();
+            self.ini_has_backup = false;
+        }
+    }
+
+    pub fn set_ini_field(
+        &mut self,
+        section: &str,
+        key: &str,
+        value: &str,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(path) = self.ini_path.clone().or_else(presets::game_settings_ini_path) else {
+            self.show_toast("settings.ini path is unavailable on this OS", false, cx);
+            return;
+        };
+        match ini_editor::update_ini_value(&path, section, key, value) {
+            Ok(()) => {
+                self.ini_path = Some(path.clone());
+                self.ini_values
+                    .insert(key.to_ascii_lowercase(), value.to_owned());
+                self.ini_has_backup = ini_editor::backup_path_for(&path).is_file();
+                cx.notify();
+            }
+            Err(err) => self.show_toast(format!("Failed writing settings.ini: {err}"), false, cx),
+        }
+    }
+
+    pub fn restore_ini_backup(&mut self, cx: &mut Context<Self>) {
+        let Some(path) = self.ini_path.clone().or_else(presets::game_settings_ini_path) else {
+            self.show_toast("settings.ini path is unavailable on this OS", false, cx);
+            return;
+        };
+        match ini_editor::restore_ini_backup(&path) {
+            Ok(()) => {
+                self.reload_ini_values();
+                self.show_toast("Restored settings.ini from .ini.bak", true, cx);
+            }
+            Err(err) => self.show_toast(format!("Restore failed: {err}"), false, cx),
+        }
+    }
+
+    pub fn open_settings_ini(&mut self, cx: &mut Context<Self>) {
+        let Some(path) = self.ini_path.clone().or_else(presets::game_settings_ini_path) else {
+            self.show_toast("settings.ini path is unavailable on this OS", false, cx);
+            return;
+        };
+        let target = if path.exists() {
+            path
+        } else if let Some(parent) = path.parent() {
+            parent.to_path_buf()
+        } else {
+            path
+        };
+        if let Err(err) = ocean_platform::open_path(&target) {
+            self.show_toast(err, false, cx);
+        }
+    }
+
+    // -----------------------------------------------------------------------
+    // #6 In-App Self-Update Check actions
+    // -----------------------------------------------------------------------
+
+    pub fn check_app_update_async(&mut self, notify_toast: bool, cx: &mut Context<Self>) {
+        if self.update_checking {
+            return;
+        }
+        self.update_checking = true;
+        self.update_error = None;
+        let settings = self.snapshot.settings.clone();
+        let current = env!("CARGO_PKG_VERSION").to_owned();
+        if notify_toast {
+            self.show_toast("Checking GitHub releases...", true, cx);
+        } else {
+            cx.notify();
+        }
+        cx.spawn(async move |this, cx| {
+            let res = cx
+                .background_executor()
+                .spawn(async move { updates::check_latest_release(Some(&settings), &current) })
+                .await;
+            let _ = this.update(cx, |app, cx| {
+                app.update_checking = false;
+                match res {
+                    Ok(info) => {
+                        let has = info.has_update;
+                        let latest = info.latest_version.clone();
+                        app.available_update = Some(info);
+                        app.update_error = None;
+                        if notify_toast {
+                            if has {
+                                app.show_toast(
+                                    format!("Update v{latest} is available"),
+                                    true,
+                                    cx,
+                                );
+                            } else {
+                                app.show_toast(
+                                    format!("OceanLauncher v{} is up to date", env!("CARGO_PKG_VERSION")),
+                                    true,
+                                    cx,
+                                );
+                            }
+                        } else {
+                            cx.notify();
+                        }
+                    }
+                    Err(err) => {
+                        app.update_error = Some(err.clone());
+                        if notify_toast {
+                            app.show_toast(format!("Update check failed: {err}"), false, cx);
+                        } else {
+                            cx.notify();
+                        }
+                    }
+                }
+            });
+        })
+        .detach();
+    }
+
+    pub fn open_update_release(&mut self, cx: &mut Context<Self>) {
+        let url = self
+            .available_update
+            .as_ref()
+            .map(|u| u.html_url.clone())
+            .unwrap_or_else(|| updates::RELEASES_PAGE_URL.to_owned());
+        match ocean_platform::open_url(&url) {
+            Ok(()) => self.show_toast("Opening release page...", true, cx),
+            Err(err) => self.show_toast(err, false, cx),
+        }
+    }
+
+    // -----------------------------------------------------------------------
+    // #9 Crash / Log Analyzer actions
+    // -----------------------------------------------------------------------
+
+    pub fn analyze_current_log(&mut self, cx: &mut Context<Self>) {
+        let mut lines: Vec<String> = ocean_services::console::snapshot()
+            .map(|s| s.lines)
+            .unwrap_or_default();
+        if lines.is_empty() {
+            lines.extend(self.log_lines.iter().cloned());
+        }
+        if lines.len() < 5
+            && let Some(port) = self.active_port_row()
+            && let Some(log_path) = log_analyzer::find_latest_launch_log(
+                &self.snapshot.local_root,
+                &self.snapshot.settings,
+                &port.id,
+            )
+        {
+            lines.extend(log_analyzer::read_log_tail(&log_path, 600));
+        }
+        if lines.is_empty() {
+            self.log_analysis = Some(log_analyzer::LogAnalysis::default());
+            self.show_toast("No log lines or launch.log found yet", false, cx);
+            return;
+        }
+        let analysis = log_analyzer::analyze_log(&lines, self.last_exit_code);
+        let count = analysis.findings.len();
+        self.log_analysis = Some(analysis);
+        self.show_toast(format!("Log analyzed ({count} finding(s))"), true, cx);
+    }
+
+    pub fn open_latest_launch_log(&mut self, cx: &mut Context<Self>) {
+        let Some(port) = self.active_port_row() else {
+            self.show_toast("Select an installed port first", false, cx);
+            return;
+        };
+        let Some(path) = log_analyzer::find_latest_launch_log(
+            &self.snapshot.local_root,
+            &self.snapshot.settings,
+            &port.id,
+        ) else {
+            self.show_toast("No launch.log found for this port yet", false, cx);
+            return;
+        };
+        if let Err(err) = ocean_platform::open_path(&path) {
+            self.show_toast(err, false, cx);
+        }
     }
 }

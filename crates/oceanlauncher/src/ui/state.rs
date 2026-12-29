@@ -149,7 +149,35 @@ impl PortsSort {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SettingsSection {
     Presets,
+    GraphicsIni,
+    Runtimes,
     Launcher,
+}
+
+impl SettingsSection {
+    pub const ALL: [Self; 4] = [
+        Self::Presets,
+        Self::GraphicsIni,
+        Self::Runtimes,
+        Self::Launcher,
+    ];
+
+    pub fn index(self) -> usize {
+        match self {
+            Self::Presets => 0,
+            Self::GraphicsIni => 1,
+            Self::Runtimes => 2,
+            Self::Launcher => 3,
+        }
+    }
+
+    pub fn next(self) -> Self {
+        Self::ALL[(self.index() + 1) % Self::ALL.len()]
+    }
+
+    pub fn prev(self) -> Self {
+        Self::ALL[(self.index() + Self::ALL.len() - 1) % Self::ALL.len()]
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

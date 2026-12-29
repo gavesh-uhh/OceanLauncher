@@ -1,11 +1,13 @@
 //! PORTS GTA VI scroll menu — left hairline list + floating right description & actions.
 
 use gpui::prelude::*;
-use gpui::{AnyElement, Context, div, px, rgb};
+use gpui::{AnyElement, Context, FontWeight, div, px, rgb, rgba};
 
 use super::super::app::OceanApp;
-use super::super::state::{ConfirmAction, ConfirmDialog, PortsFilter, PortsSort, SearchFocus};
-use super::super::theme::colors;
+use super::super::state::{
+    ConfirmAction, ConfirmDialog, PortsFilter, PortsSort, SearchFocus, SettingsSection, Tab,
+};
+use super::super::theme::{self, colors};
 use super::super::widgets;
 
 fn filtered_ports(app: &OceanApp) -> Vec<usize> {
@@ -67,6 +69,7 @@ pub fn handle_key(app: &mut OceanApp, key: &str, cx: &mut Context<OceanApp>) {
             let id = app.ports.rows[indices[next]].id.clone();
             app.selected_port = Some(id.clone());
             app.saves_port = Some(id);
+            app.refresh_runtimes();
             app.ports_scroll.scroll_to_item(next + 3);
             cx.notify();
         }
@@ -75,6 +78,7 @@ pub fn handle_key(app: &mut OceanApp, key: &str, cx: &mut Context<OceanApp>) {
             let id = app.ports.rows[indices[next]].id.clone();
             app.selected_port = Some(id.clone());
             app.saves_port = Some(id);
+            app.refresh_runtimes();
             app.ports_scroll.scroll_to_item(next + 3);
             cx.notify();
         }
@@ -164,25 +168,30 @@ pub fn render(app: &OceanApp, cx: &mut Context<OceanApp>) -> AnyElement {
         let row = &app.ports.rows[row_idx];
         let active = pos == sel_idx;
         let pid = row.id.clone();
-        let status = if app.running_ports.contains(&row.id) {
-            "LIVE".to_owned()
+        let (status, meta) = if app.running_ports.contains(&row.id) {
+            (
+                Some("LIVE".to_owned()),
+                (!row.installed_ref.is_empty()).then(|| row.installed_ref.clone()),
+            )
         } else if row.installed {
-            if row.installed_ref.is_empty() {
-                "Installed".to_owned()
-            } else {
-                row.installed_ref.clone()
-            }
+            (
+                Some("INSTALLED".to_owned()),
+                (!row.installed_ref.is_empty()).then(|| row.installed_ref.clone()),
+            )
         } else {
-            row.score
-                .map(|s| format!("{s} FIT"))
-                .unwrap_or_else(|| "Catalog".to_owned())
+            (
+                row.score
+                    .map(|s| format!("{s} FIT"))
+                    .or_else(|| Some("Catalog".to_owned())),
+                None,
+            )
         };
         list_items.push(
             widgets::gta_list_row(
                 format!("port-row-{}", row.id),
                 row.name.clone(),
-                Some(status),
-                None,
+                status,
+                meta,
                 false,
                 None,
                 active,
@@ -190,6 +199,7 @@ pub fn render(app: &OceanApp, cx: &mut Context<OceanApp>) -> AnyElement {
             .on_click(cx.listener(move |this, _, _, cx| {
                 this.selected_port = Some(pid.clone());
                 this.saves_port = Some(pid.clone());
+                this.refresh_runtimes();
                 this.save_setting_silent("selectedPort", serde_json::json!(pid));
                 cx.notify();
             }))
@@ -204,9 +214,139 @@ pub fn render(app: &OceanApp, cx: &mut Context<OceanApp>) -> AnyElement {
         let pid_sh = row.id.clone();
         let pid_rep = row.id.clone();
         let pid_dir = row.id.clone();
+        let pid_sc = row.id.clone();
+        let name_sc = row.name.clone();
         let pid_del = row.id.clone();
         let name_del = row.name.clone();
         let progress = app.port_progress.get(&row.id).copied();
+
+        let status_strip: AnyElement = if row.installed {
+            let dot_color = if running {
+                colors::ACCENT_CYAN
+            } else {
+                colors::OK_MINT
+            };
+            let mut parts: Vec<String> = vec![
+                if running { "RUNNING" } else { "INSTALLED" }.to_owned(),
+            ];
+            if !row.installed_ref.is_empty() {
+                parts.push(row.installed_ref.clone());
+            }
+            if row.shaders_prepared {
+                parts.push("SHADERS READY".to_owned());
+            }
+            if row.runs > 0 {
+                parts.push(format!(
+                    "{} {}",
+                    row.runs,
+                    if row.runs == 1 { "run" } else { "runs" }
+                ));
+            }
+            div()
+                .flex()
+                .items_center()
+                .gap(px(8.0))
+                .child(div().size(px(6.0)).bg(rgb(dot_color)))
+                .child(
+                    div()
+                        .font_family(theme::display())
+                        .text_size(px(12.0))
+                        .font_weight(FontWeight::BOLD)
+                        .text_color(rgb(dot_color))
+                        .child(parts.join("  ·  ")),
+                )
+                .into_any_element()
+        } else {
+            div()
+                .font_family(theme::display())
+                .text_size(px(12.0))
+                .font_weight(FontWeight::BOLD)
+                .text_color(rgb(colors::INK_MUTED))
+                .child("NOT INSTALLED  ·  AVAILABLE IN CATALOG")
+                .into_any_element()
+        };
+
+        let installed_section: Option<AnyElement> = row.installed.then(|| {
+            let port_path = ocean_services::store::port_dir(
+                &app.snapshot.local_root,
+                &app.snapshot.settings,
+                &row.id,
+            );
+            let build_label = if row.installed_ref.is_empty() {
+                "Local build"
+            } else {
+                row.installed_ref.as_str()
+            };
+            let shader_label = if row.shaders_prepared {
+                "Prepared"
+            } else {
+                "Not prepared"
+            };
+
+            let ready_runtimes: Vec<(&'static str, String)> = app
+                .runtimes
+                .iter()
+                .filter(|r| r.ready)
+                .map(|r| {
+                    let files = r
+                        .present_files
+                        .iter()
+                        .map(|f| f.name.as_str())
+                        .collect::<Vec<_>>()
+                        .join(", ");
+                    (r.kind.name(), files)
+                })
+                .collect();
+            let missing_runtimes: Vec<&'static str> = app
+                .runtimes
+                .iter()
+                .filter(|r| !r.ready)
+                .map(|r| r.kind.name())
+                .collect();
+
+            div()
+                .pt(px(10.0))
+                .border_t_1()
+                .border_color(rgba(colors::HAIRLINE))
+                .flex()
+                .flex_col()
+                .gap(px(6.0))
+                .child(widgets::gta_detail_header("CURRENTLY INSTALLED"))
+                .child(widgets::gta_detail_body(format!(
+                    "Build: {build_label}  ·  Shaders: {shader_label}"
+                )))
+                .child(
+                    div()
+                        .font_family(theme::mono())
+                        .text_size(px(11.5))
+                        .text_color(rgb(colors::INK_MUTED))
+                        .child(format!("Path: {}", port_path.display())),
+                )
+                .when(!ready_runtimes.is_empty(), |el| {
+                    el.children(ready_runtimes.into_iter().map(|(rt_name, files)| {
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(8.0))
+                            .child(div().size(px(6.0)).bg(rgb(colors::OK_MINT)))
+                            .child(
+                                div()
+                                    .text_size(px(12.5))
+                                    .text_color(rgb(colors::INK_SOFT))
+                                    .child(format!("{rt_name}  ·  {files}")),
+                            )
+                    }))
+                })
+                .when(!missing_runtimes.is_empty(), |el| {
+                    el.child(
+                        div()
+                            .text_size(px(12.0))
+                            .text_color(rgb(colors::INK_MUTED))
+                            .child(format!("Not installed: {}", missing_runtimes.join(", "))),
+                    )
+                })
+                .into_any_element()
+        });
 
         div()
             .id("port-detail-scroll")
@@ -222,6 +362,7 @@ pub fn render(app: &OceanApp, cx: &mut Context<OceanApp>) -> AnyElement {
             .flex_col()
             .gap(px(16.0))
             .child(widgets::gta_detail_header(row.name.to_uppercase()))
+            .child(status_strip)
             .child(widgets::gta_detail_body(if row.summary.trim().is_empty() {
                 format!("Repository: {}", row.repo)
             } else {
@@ -283,6 +424,14 @@ pub fn render(app: &OceanApp, cx: &mut Context<OceanApp>) -> AnyElement {
                                 })),
                         )
                         .child(
+                            widgets::gta_action_button("pd-runtimes", "RUNTIMES", false, false)
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.settings_section = SettingsSection::Runtimes;
+                                    this.settings_row_idx = 0;
+                                    this.select_tab(Tab::Settings, cx);
+                                })),
+                        )
+                        .child(
                             widgets::gta_action_button("pd-shaders", "PREP SHADERS", false, false)
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     this.prepare_shaders(pid_sh.clone(), cx);
@@ -301,6 +450,16 @@ pub fn render(app: &OceanApp, cx: &mut Context<OceanApp>) -> AnyElement {
                                 })),
                         )
                         .child(
+                            widgets::gta_action_button("pd-shortcut", "ADD SHORTCUT", false, false)
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.create_port_shortcut(
+                                        pid_sc.clone(),
+                                        name_sc.clone(),
+                                        cx,
+                                    );
+                                })),
+                        )
+                        .child(
                             widgets::gta_action_button("pd-uninstall", "UNINSTALL", false, true)
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     this.confirm = Some(ConfirmDialog {
@@ -315,6 +474,7 @@ pub fn render(app: &OceanApp, cx: &mut Context<OceanApp>) -> AnyElement {
                         )
                     }),
             )
+            .when_some(installed_section, |el, section| el.child(section))
             .when(!row.highlights.is_empty(), |el| {
                 el.child(
                     div()

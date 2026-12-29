@@ -782,6 +782,140 @@ pub fn compare_band(all: &[SessionReport], report: &SessionReport) -> Option<Com
     })
 }
 
+/// Side-by-side comparison deltas between a selected session and a pinned baseline (`current - baseline`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct SessionComparePair {
+    pub baseline_key: String,
+    pub baseline_label: String,
+    pub avg_fps_delta: f64,
+    pub median_fps_delta: f64,
+    pub low5_fps_delta: f64,
+    pub low1_fps_delta: f64,
+    pub cpu_delta: f64,
+    pub ram_delta: f64,
+    pub vram_delta_gb: f64,
+}
+
+pub fn compare_pair(current: &SessionReport, baseline: &SessionReport) -> SessionComparePair {
+    SessionComparePair {
+        baseline_key: baseline.key.clone(),
+        baseline_label: format!(
+            "{} {} ({})",
+            baseline.port_name, baseline.build, baseline.started_short
+        ),
+        avg_fps_delta: current.avg_fps - baseline.avg_fps,
+        median_fps_delta: current.median_fps - baseline.median_fps,
+        low5_fps_delta: current.low5_fps - baseline.low5_fps,
+        low1_fps_delta: current.low1_fps - baseline.low1_fps,
+        cpu_delta: current.avg_cpu_percent - baseline.avg_cpu_percent,
+        ram_delta: current.peak_ram_percent - baseline.peak_ram_percent,
+        vram_delta_gb: current.peak_vram_gb - baseline.peak_vram_gb,
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BottleneckSeverity {
+    Good,
+    Warn,
+    Critical,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BottleneckHint {
+    pub label: &'static str,
+    pub summary: String,
+    pub advice: String,
+    pub severity: BottleneckSeverity,
+}
+
+/// Produces a plain-English bottleneck hint from a session's telemetry.
+pub fn diagnose_bottleneck(report: &SessionReport) -> BottleneckHint {
+    if report.exit_code != 0 {
+        return BottleneckHint {
+            label: "CRASHED SESSION",
+            summary: format!("Exited with code {} before a normal close.", report.exit_code),
+            advice: "Open Live Console and click ANALYZE LOG to scan launch.log for the cause."
+                .to_owned(),
+            severity: BottleneckSeverity::Critical,
+        };
+    }
+    if !report.has_frames() {
+        return BottleneckHint {
+            label: "NO FRAME TELEMETRY",
+            summary: "No frame-time samples were recorded during this session.".to_owned(),
+            advice: "Keep Record Session Reports enabled and play for at least 30 seconds."
+                .to_owned(),
+            severity: BottleneckSeverity::Warn,
+        };
+    }
+    if report.peak_vram_gb >= 7.5
+        || (report.peak_vram_gb >= 6.9
+            && report.low1_fps > 0.0
+            && report.low1_fps < report.avg_fps * 0.65)
+    {
+        return BottleneckHint {
+            label: "VRAM PRESSURE",
+            summary: format!(
+                "Peak VRAM reached {:.1} GB with {:.0} fps 1% lows.",
+                report.peak_vram_gb, report.low1_fps
+            ),
+            advice: "Set Texture Detail to 1 Level Down, or lower Upscale Quality / Draw Scale."
+                .to_owned(),
+            severity: if report.peak_vram_gb >= 7.6 {
+                BottleneckSeverity::Critical
+            } else {
+                BottleneckSeverity::Warn
+            },
+        };
+    }
+    if report.avg_cpu_percent >= 80.0
+        || (report.avg_cpu_percent >= 65.0 && report.low1_fps > 0.0 && report.low1_fps < 20.0)
+    {
+        return BottleneckHint {
+            label: "CPU / DRAW-CALL BOUND",
+            summary: format!(
+                "Average CPU load was {:.0}% while 1% lows dipped to {:.0} fps.",
+                report.avg_cpu_percent, report.low1_fps
+            ),
+            advice: "Lower Crowd Density, Traffic Density, or Draw Scale in Settings.".to_owned(),
+            severity: BottleneckSeverity::Warn,
+        };
+    }
+    if report.avg_fps >= 25.0 && report.low1_fps > 0.0 && report.low1_fps < report.avg_fps * 0.58 {
+        return BottleneckHint {
+            label: "FRAME-TIME STUTTER",
+            summary: format!(
+                "Avg was {:.1} fps, but 1% lows fell to {:.0} fps (uneven pacing).",
+                report.avg_fps, report.low1_fps
+            ),
+            advice: "Enable Smooth Frame Pacing, keep drawn pipelines, and pre-build shaders."
+                .to_owned(),
+            severity: BottleneckSeverity::Warn,
+        };
+    }
+    if report.avg_fps < 24.0 {
+        return BottleneckHint {
+            label: "GPU BOUND",
+            summary: format!(
+                "Average frame rate stayed at {:.1} fps without hitting extreme VRAM/CPU ceilings.",
+                report.avg_fps
+            ),
+            advice: "Lower Upscale Quality (Quality/Balanced) or enable 2x/3x Frame Generation."
+                .to_owned(),
+            severity: BottleneckSeverity::Warn,
+        };
+    }
+    BottleneckHint {
+        label: "WELL PACED",
+        summary: format!(
+            "Avg {:.1} fps / 1% low {:.0} fps with {:.1} GB VRAM and {:.0}% CPU.",
+            report.avg_fps, report.low1_fps, report.peak_vram_gb, report.avg_cpu_percent
+        ),
+        advice: "Pacing and headroom look balanced for this build.".to_owned(),
+        severity: BottleneckSeverity::Good,
+    }
+}
+
 /// The Statistics hint line under the title.
 pub fn home_hint(rows: &[SessionReport]) -> String {
     if rows.is_empty() {
@@ -1130,5 +1264,64 @@ mod tests {
             home_hint(&[one, no_frames]),
             "2 sessions · 2 min 00 s played · 1 with frame times · the last 20 per port. Open a card for the full report."
         );
+    }
+
+    #[test]
+    fn compare_pair_and_bottleneck_hints() {
+        let mut base = report("vodka", "VODKA", 300.0, 300.0, 28.0, 28.0, 22.0, 9000, 100.0);
+        base.low5_fps = 24.0;
+        base.avg_cpu_percent = 52.0;
+        base.peak_ram_percent = 70.0;
+        base.peak_vram_gb = 6.8;
+
+        let mut curr = report("vodka", "VODKA", 300.0, 300.0, 32.5, 32.0, 27.0, 9800, 200.0);
+        curr.low5_fps = 29.0;
+        curr.avg_cpu_percent = 48.0;
+        curr.peak_ram_percent = 66.0;
+        curr.peak_vram_gb = 6.2;
+
+        let cmp = compare_pair(&curr, &base);
+        assert_close(cmp.avg_fps_delta, 4.5);
+        assert_close(cmp.median_fps_delta, 4.0);
+        assert_close(cmp.low5_fps_delta, 5.0);
+        assert_close(cmp.low1_fps_delta, 5.0);
+        assert_close(cmp.cpu_delta, -4.0);
+        assert_close(cmp.ram_delta, -4.0);
+        assert_close(cmp.vram_delta_gb, -0.6);
+
+        assert_eq!(diagnose_bottleneck(&curr).label, "WELL PACED");
+
+        let mut crashed = curr.clone();
+        crashed.exit_code = -1;
+        assert_eq!(diagnose_bottleneck(&crashed).label, "CRASHED SESSION");
+        assert_eq!(
+            diagnose_bottleneck(&crashed).severity,
+            BottleneckSeverity::Critical
+        );
+
+        let mut vram = curr.clone();
+        vram.peak_vram_gb = 7.7;
+        assert_eq!(diagnose_bottleneck(&vram).label, "VRAM PRESSURE");
+        assert_eq!(
+            diagnose_bottleneck(&vram).severity,
+            BottleneckSeverity::Critical
+        );
+
+        let mut cpu = curr.clone();
+        cpu.avg_cpu_percent = 88.0;
+        assert_eq!(diagnose_bottleneck(&cpu).label, "CPU / DRAW-CALL BOUND");
+
+        let mut stutter = curr.clone();
+        stutter.avg_fps = 30.0;
+        stutter.low1_fps = 14.0;
+        assert_eq!(diagnose_bottleneck(&stutter).label, "FRAME-TIME STUTTER");
+
+        let mut gpu = curr.clone();
+        gpu.avg_fps = 20.0;
+        gpu.low1_fps = 17.0;
+        assert_eq!(diagnose_bottleneck(&gpu).label, "GPU BOUND");
+
+        let empty = report("vodka", "VODKA", 10.0, 0.0, 0.0, 0.0, 0.0, 0, 1.0);
+        assert_eq!(diagnose_bottleneck(&empty).label, "NO FRAME TELEMETRY");
     }
 }

@@ -8,7 +8,9 @@
 
 use gpui::prelude::*;
 use gpui::{AnyElement, Context, div, px};
+use ocean_services::ini_editor;
 use ocean_services::presets::{self, TuningConfig};
+use ocean_services::runtimes;
 use serde_json::json;
 
 use super::super::app::OceanApp;
@@ -115,7 +117,7 @@ const PRESET_ITEMS: [SettingDef; 15] = [
     },
 ];
 
-const LAUNCHER_ITEMS: [SettingDef; 9] = [
+const LAUNCHER_ITEMS: [SettingDef; 10] = [
     SettingDef {
         id: "game_folder",
         label: "Game Folder",
@@ -156,7 +158,13 @@ const LAUNCHER_ITEMS: [SettingDef; 9] = [
         id: "checkOnStart",
         label: "Check Updates on Start",
         title: "CHECK UPDATES ON START",
-        desc: "Refreshes PortWatch compatibility scores and metadata in the background when OceanLauncher opens.",
+        desc: "Checks GitHub Releases for newer OceanLauncher versions in the background when the app opens.",
+    },
+    SettingDef {
+        id: "app_updates",
+        label: "App Updates",
+        title: "OCEANLAUNCHER UPDATES",
+        desc: "Manually check GitHub Releases for a newer version of OceanLauncher and open the release page if one is available.",
     },
     SettingDef {
         id: "reduceMotion",
@@ -274,23 +282,27 @@ fn texture_label(v: &str) -> &'static str {
     }
 }
 
-fn active_items(section: SettingsSection) -> &'static [SettingDef] {
+fn section_len(section: SettingsSection) -> usize {
     match section {
-        SettingsSection::Presets => &PRESET_ITEMS,
-        SettingsSection::Launcher => &LAUNCHER_ITEMS,
+        SettingsSection::Presets => PRESET_ITEMS.len(),
+        SettingsSection::GraphicsIni => ini_editor::INI_FIELDS.len(),
+        SettingsSection::Runtimes => runtimes::RuntimeKind::ALL.len(),
+        SettingsSection::Launcher => LAUNCHER_ITEMS.len(),
     }
 }
 
 pub fn handle_key(app: &mut OceanApp, key: &str, cx: &mut Context<OceanApp>) {
-    let items = active_items(app.settings_section);
+    let len = section_len(app.settings_section);
     match key {
         "tab" => {
-            app.settings_section = match app.settings_section {
-                SettingsSection::Presets => SettingsSection::Launcher,
-                SettingsSection::Launcher => SettingsSection::Presets,
-            };
+            app.settings_section = app.settings_section.next();
             app.settings_row_idx = 0;
             app.settings_scroll.scroll_to_item(0);
+            if app.settings_section == SettingsSection::GraphicsIni {
+                app.reload_ini_values();
+            } else if app.settings_section == SettingsSection::Runtimes {
+                app.refresh_runtimes();
+            }
             cx.notify();
         }
         "a" if app.settings_section == SettingsSection::Presets => {
@@ -302,19 +314,40 @@ pub fn handle_key(app: &mut OceanApp, key: &str, cx: &mut Context<OceanApp>) {
             cx.notify();
         }
         "down" => {
-            app.settings_row_idx = (app.settings_row_idx + 1).min(items.len() - 1);
+            app.settings_row_idx = (app.settings_row_idx + 1).min(len.saturating_sub(1));
             app.settings_scroll.scroll_to_item(app.settings_row_idx);
             cx.notify();
         }
         "left" => {
-            let item = &items[app.settings_row_idx.min(items.len() - 1)];
-            activate_item(app, item.id, -1, cx);
+            activate_section_row(app, -1, cx);
         }
         "right" | "enter" => {
-            let item = &items[app.settings_row_idx.min(items.len() - 1)];
-            activate_item(app, item.id, 1, cx);
+            activate_section_row(app, 1, cx);
         }
         _ => {}
+    }
+}
+
+fn activate_section_row(app: &mut OceanApp, delta: isize, cx: &mut Context<OceanApp>) {
+    let len = section_len(app.settings_section);
+    let idx = app.settings_row_idx.min(len.saturating_sub(1));
+    match app.settings_section {
+        SettingsSection::Presets => activate_item(app, PRESET_ITEMS[idx].id, delta, cx),
+        SettingsSection::Launcher => activate_item(app, LAUNCHER_ITEMS[idx].id, delta, cx),
+        SettingsSection::GraphicsIni => {
+            let field = &ini_editor::INI_FIELDS[idx];
+            let current = app
+                .ini_values
+                .get(field.key)
+                .map(String::as_str)
+                .unwrap_or("default");
+            let next = step_slice(field.values, current, delta);
+            app.set_ini_field(field.section, field.key, &next, cx);
+        }
+        SettingsSection::Runtimes => {
+            let kind = runtimes::RuntimeKind::ALL[idx];
+            app.import_runtime_dlls(kind, cx);
+        }
     }
 }
 
@@ -447,6 +480,13 @@ fn activate_item(app: &mut OceanApp, id: &str, delta: isize, cx: &mut Context<Oc
             let v = app.snapshot.settings.boolean("checkOnStart", true);
             app.save_setting("checkOnStart", json!(!v), cx);
         }
+        "app_updates" => {
+            if app.available_update.as_ref().is_some_and(|u| u.has_update) {
+                app.open_update_release(cx);
+            } else {
+                app.check_app_update_async(true, cx);
+            }
+        }
         "reduceMotion" => {
             let v = app.snapshot.settings.reduce_motion();
             cx.set_reduce_motion(!v);
@@ -457,9 +497,8 @@ fn activate_item(app: &mut OceanApp, id: &str, delta: isize, cx: &mut Context<Oc
 }
 
 pub fn render(app: &OceanApp, cx: &mut Context<OceanApp>) -> AnyElement {
-    let items = active_items(app.settings_section);
-    let sel_idx = app.settings_row_idx.min(items.len() - 1);
-    let active_item = &items[sel_idx];
+    let total = section_len(app.settings_section);
+    let sel_idx = app.settings_row_idx.min(total.saturating_sub(1));
 
     let all_presets = presets::all_presets(&app.custom_preset);
     let preset_pos = all_presets
@@ -470,30 +509,73 @@ pub fn render(app: &OceanApp, cx: &mut Context<OceanApp>) -> AnyElement {
     let cfg = &active_preset.config;
 
     let rows: Vec<AnyElement> = match app.settings_section {
-        SettingsSection::Presets => render_preset_rows(app, items, sel_idx, &all_presets, preset_pos, cfg, cx),
-        SettingsSection::Launcher => render_launcher_rows(app, items, sel_idx, cx),
+        SettingsSection::Presets => render_preset_rows(
+            app,
+            &PRESET_ITEMS,
+            sel_idx,
+            &all_presets,
+            preset_pos,
+            cfg,
+            cx,
+        ),
+        SettingsSection::GraphicsIni => render_ini_rows(app, sel_idx, cx),
+        SettingsSection::Runtimes => render_runtime_rows(app, sel_idx, cx),
+        SettingsSection::Launcher => render_launcher_rows(app, &LAUNCHER_ITEMS, sel_idx, cx),
     };
 
     let right = match app.settings_section {
-        SettingsSection::Presets => render_preset_detail(app, active_item, active_preset, cfg, cx),
-        SettingsSection::Launcher => render_launcher_detail(app, active_item, cx),
+        SettingsSection::Presets => {
+            render_preset_detail(app, &PRESET_ITEMS[sel_idx], active_preset, cfg, cx)
+        }
+        SettingsSection::GraphicsIni => render_ini_detail(app, sel_idx, cx),
+        SettingsSection::Runtimes => render_runtime_detail(app, sel_idx, cx),
+        SettingsSection::Launcher => render_launcher_detail(app, &LAUNCHER_ITEMS[sel_idx], cx),
     };
 
     let sub_tabs = div()
         .flex()
+        .flex_wrap()
         .items_center()
-        .gap(px(6.0))
+        .gap(px(4.0))
         .pb(px(4.0))
         .child(
             widgets::gta_tab(
                 "set-sub-presets",
-                "PRESETS & TUNING",
+                "PRESETS",
                 app.settings_section == SettingsSection::Presets,
             )
             .on_click(cx.listener(|this, _, _, cx| {
                 this.settings_section = SettingsSection::Presets;
                 this.settings_row_idx = 0;
                 this.settings_scroll.scroll_to_item(0);
+                cx.notify();
+            })),
+        )
+        .child(
+            widgets::gta_tab(
+                "set-sub-ini",
+                "GRAPHICS INI",
+                app.settings_section == SettingsSection::GraphicsIni,
+            )
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.settings_section = SettingsSection::GraphicsIni;
+                this.settings_row_idx = 0;
+                this.settings_scroll.scroll_to_item(0);
+                this.reload_ini_values();
+                cx.notify();
+            })),
+        )
+        .child(
+            widgets::gta_tab(
+                "set-sub-runtimes",
+                "RUNTIMES",
+                app.settings_section == SettingsSection::Runtimes,
+            )
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.settings_section = SettingsSection::Runtimes;
+                this.settings_row_idx = 0;
+                this.settings_scroll.scroll_to_item(0);
+                this.refresh_runtimes();
                 cx.notify();
             })),
         )
@@ -540,7 +622,7 @@ pub fn render(app: &OceanApp, cx: &mut Context<OceanApp>) -> AnyElement {
                         .track_scroll(&app.settings_scroll)
                         .children(rows),
                 )
-                .child(widgets::gta_counter(sel_idx + 1, items.len())),
+                .child(widgets::gta_counter(sel_idx + 1, total)),
         )
         .child(right)
         .into_any_element()
@@ -822,6 +904,28 @@ fn render_launcher_rows(
                     Some(s.boolean("checkOnStart", true)),
                     selected,
                 ),
+                "app_updates" => {
+                    let status = if app.update_checking {
+                        "Checking...".to_owned()
+                    } else if let Some(upd) = &app.available_update {
+                        if upd.has_update {
+                            format!("v{} available", upd.latest_version)
+                        } else {
+                            format!("v{} (Latest)", env!("CARGO_PKG_VERSION"))
+                        }
+                    } else {
+                        format!("v{}", env!("CARGO_PKG_VERSION"))
+                    };
+                    widgets::gta_list_row(
+                        format!("set-{id}"),
+                        item.label,
+                        Some(status),
+                        None,
+                        false,
+                        None,
+                        selected,
+                    )
+                }
                 "reduceMotion" => widgets::gta_list_row(
                     format!("set-{id}"),
                     item.label,
@@ -990,6 +1094,53 @@ fn render_launcher_detail(
                         this.pick_game_folder(cx);
                     })),
             );
+    } else if active_item.id == "app_updates" {
+        right = right.child(widgets::gta_detail_body(format!(
+            "Current version: v{}",
+            env!("CARGO_PKG_VERSION")
+        )));
+        if let Some(upd) = &app.available_update {
+            if upd.has_update {
+                right = right.child(widgets::gta_detail_body(format!(
+                    "Latest release: {} ({})",
+                    upd.release_name, upd.tag
+                )));
+                if !upd.notes_preview.is_empty() {
+                    right = right.child(widgets::gta_detail_body(upd.notes_preview.clone()));
+                }
+            } else {
+                right = right.child(widgets::gta_detail_body(format!(
+                    "You are on the latest release ({}).",
+                    upd.tag
+                )));
+            }
+        } else if let Some(err) = &app.update_error {
+            right = right.child(widgets::gta_detail_body(format!("Last check error: {err}")));
+        }
+        let mut btns = div().pt(px(6.0)).flex().flex_wrap().gap(px(10.0)).child(
+            widgets::gta_action_button(
+                "set-check-updates",
+                if app.update_checking {
+                    "CHECKING..."
+                } else {
+                    "CHECK FOR UPDATES"
+                },
+                true,
+                false,
+            )
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.check_app_update_async(true, cx);
+            })),
+        );
+        if app.available_update.as_ref().is_some_and(|u| u.has_update) {
+            btns = btns.child(
+                widgets::gta_action_button("set-open-release", "OPEN RELEASE", false, false)
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.open_update_release(cx);
+                    })),
+            );
+        }
+        right = right.child(btns);
     } else if active_item.id == "deps" {
         for d in &app.deps {
             let status = if d.ok { "OK" } else { "MISSING" };
@@ -1007,4 +1158,254 @@ fn render_launcher_detail(
         );
     }
     right.into_any_element()
+}
+
+fn render_ini_rows(app: &OceanApp, sel_idx: usize, cx: &mut Context<OceanApp>) -> Vec<AnyElement> {
+    ini_editor::INI_FIELDS
+        .iter()
+        .enumerate()
+        .map(|(i, field)| {
+            let selected = i == sel_idx;
+            let current = app
+                .ini_values
+                .get(field.key)
+                .map(String::as_str)
+                .unwrap_or("default");
+            let val_pos = field
+                .values
+                .iter()
+                .position(|v| v.eq_ignore_ascii_case(current))
+                .unwrap_or(0);
+            let counter = format!("{} / {}", val_pos + 1, field.values.len());
+            let sec = field.section;
+            let key = field.key;
+            let values = field.values;
+            widgets::gta_list_row(
+                format!("ini-{key}"),
+                field.label,
+                Some(current.to_owned()),
+                Some(counter),
+                true,
+                None,
+                selected,
+            )
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.settings_row_idx = i;
+                let cur = this
+                    .ini_values
+                    .get(key)
+                    .map(String::as_str)
+                    .unwrap_or("default");
+                let next = step_slice(values, cur, 1);
+                this.set_ini_field(sec, key, &next, cx);
+            }))
+            .into_any_element()
+        })
+        .collect()
+}
+
+fn render_ini_detail(
+    app: &OceanApp,
+    sel_idx: usize,
+    cx: &mut Context<OceanApp>,
+) -> AnyElement {
+    let field = &ini_editor::INI_FIELDS[sel_idx.min(ini_editor::INI_FIELDS.len() - 1)];
+    let current = app
+        .ini_values
+        .get(field.key)
+        .map(String::as_str)
+        .unwrap_or("default");
+    let path_line = app
+        .ini_path
+        .as_ref()
+        .map(|p| p.display().to_string())
+        .unwrap_or_else(|| "settings.ini unavailable on this OS".to_owned());
+    let effect_line = if field.live_effect {
+        "Takes effect at once while playing."
+    } else {
+        "Takes effect at the next game start."
+    };
+    let backup_line = if app.ini_has_backup {
+        "Backup: settings.ini.bak is ready for 1-click restore."
+    } else {
+        "Backup: settings.ini.bak will be created automatically on first edit."
+    };
+
+    let mut btns = div()
+        .pt(px(10.0))
+        .flex()
+        .flex_wrap()
+        .gap(px(10.0))
+        .child(
+            widgets::gta_action_button("ini-reload", "RELOAD", true, false).on_click(cx.listener(
+                |this, _, _, cx| {
+                    this.reload_ini_values();
+                    this.show_toast("Reloaded settings.ini", true, cx);
+                },
+            )),
+        )
+        .child(
+            widgets::gta_action_button("ini-open", "OPEN INI", false, false).on_click(cx.listener(
+                |this, _, _, cx| {
+                    this.open_settings_ini(cx);
+                },
+            )),
+        );
+    if app.ini_has_backup {
+        btns = btns.child(
+            widgets::gta_action_button("ini-restore", "RESTORE .INI.BAK", false, true).on_click(
+                cx.listener(|this, _, _, cx| {
+                    this.restore_ini_backup(cx);
+                }),
+            ),
+        );
+    }
+
+    div()
+        .flex_1()
+        .min_w(px(320.0))
+        .max_w(px(680.0))
+        .pt(px(8.0))
+        .pr(px(16.0))
+        .flex()
+        .flex_col()
+        .gap(px(14.0))
+        .child(widgets::gta_detail_header(field.title))
+        .child(widgets::gta_detail_body(field.desc))
+        .child(widgets::gta_detail_body(format!(
+            "Key: [{}] {} = {}",
+            field.section, field.key, current
+        )))
+        .child(widgets::gta_detail_body(effect_line))
+        .child(widgets::gta_detail_body(format!(
+            "Allowed values: {}",
+            field.values.join(", ")
+        )))
+        .child(div().h(px(6.0)))
+        .child(widgets::gta_detail_body(format!("File: {path_line}")))
+        .child(widgets::gta_detail_body(backup_line))
+        .child(btns)
+        .into_any_element()
+}
+
+fn render_runtime_rows(
+    app: &OceanApp,
+    sel_idx: usize,
+    cx: &mut Context<OceanApp>,
+) -> Vec<AnyElement> {
+    runtimes::RuntimeKind::ALL
+        .iter()
+        .enumerate()
+        .map(|(i, kind)| {
+            let selected = i == sel_idx;
+            let status = app.runtimes.iter().find(|r| r.kind == *kind);
+            let value_txt = match status {
+                Some(st) if st.ready => {
+                    let count = st.present_files.len();
+                    format!("READY ({count} DLL{})", if count == 1 { "" } else { "s" })
+                }
+                _ => "MISSING".to_owned(),
+            };
+            widgets::gta_list_row(
+                format!("rt-{}", kind.id()),
+                kind.name(),
+                Some(value_txt),
+                None,
+                false,
+                None,
+                selected,
+            )
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.settings_row_idx = i;
+                cx.notify();
+            }))
+            .into_any_element()
+        })
+        .collect()
+}
+
+fn render_runtime_detail(
+    app: &OceanApp,
+    sel_idx: usize,
+    cx: &mut Context<OceanApp>,
+) -> AnyElement {
+    let kind = runtimes::RuntimeKind::ALL[sel_idx.min(runtimes::RuntimeKind::ALL.len() - 1)];
+    let status = app.runtimes.iter().find(|r| r.kind == kind);
+    let port_name = app
+        .active_port_row()
+        .map(|r| r.name.clone())
+        .unwrap_or_else(|| "No port selected".to_owned());
+
+    let mut right = div()
+        .flex_1()
+        .min_w(px(320.0))
+        .max_w(px(680.0))
+        .pt(px(8.0))
+        .pr(px(16.0))
+        .flex()
+        .flex_col()
+        .gap(px(12.0))
+        .child(widgets::gta_detail_header(kind.name().to_uppercase()))
+        .child(widgets::gta_detail_body(kind.description()))
+        .child(widgets::gta_detail_body(format!(
+            "Target port: {port_name}  ·  Env: {}",
+            kind.env_key()
+        )));
+
+    if let Some(st) = status {
+        right = right.child(widgets::gta_detail_body(format!(
+            "Folder: {}",
+            st.folder_path.display()
+        )));
+        if !st.present_files.is_empty() {
+            right = right.child(widgets::gta_detail_header("DETECTED FILES"));
+            for file in &st.present_files {
+                right = right.child(widgets::gta_detail_body(format!(
+                    "OK  ·  {}  ({})",
+                    file.name,
+                    runtimes::format_file_size(file.size_bytes)
+                )));
+            }
+        }
+        if !st.missing_required.is_empty() {
+            right = right.child(widgets::gta_detail_body(format!(
+                "Missing required: {}",
+                st.missing_required.join(", ")
+            )));
+        }
+    } else {
+        right = right.child(widgets::gta_detail_body(
+            "Install or select a port first to inspect its runtime DLL folders.",
+        ));
+    }
+
+    let btns = div()
+        .pt(px(10.0))
+        .flex()
+        .flex_wrap()
+        .gap(px(10.0))
+        .child(
+            widgets::gta_action_button("rt-import", "IMPORT DLL(S)", true, false).on_click(
+                cx.listener(move |this, _, _, cx| {
+                    this.import_runtime_dlls(kind, cx);
+                }),
+            ),
+        )
+        .child(
+            widgets::gta_action_button("rt-open", "OPEN FOLDER", false, false).on_click(
+                cx.listener(move |this, _, _, cx| {
+                    this.open_runtime_folder(kind, cx);
+                }),
+            ),
+        )
+        .child(
+            widgets::gta_action_button("rt-rescan", "RESCAN", false, false).on_click(cx.listener(
+                |this, _, _, cx| {
+                    this.refresh_runtimes();
+                    this.show_toast("Runtime folders rescanned", true, cx);
+                },
+            )),
+        );
+
+    right.child(btns).into_any_element()
 }
