@@ -6,10 +6,10 @@ Thanks for contributing! OceanLauncher is a clean-room native Rust + GPUI deskto
 
 Keep dependencies strictly directional:
 
-- `crates/ocean-core` — pure, platform-neutral models, recipe/runner parsers, path validation, and settings. No I/O side effects, no UI.
-- `crates/ocean-platform` — OS boundary (Windows/Linux data paths, process control, shortcuts, shell open).
-- `crates/ocean-services` — runtime services (catalogue loading/sync, rig-fit scoring, install/launch, console telemetry, session reports, save backups, dependency checks). No UI types.
-- `crates/oceanlauncher` — native GPUI `0.3.0` frontend only.
+- `crates/ocean-core`: pure, platform-neutral models, recipe/runner parsers, path validation, and settings. No I/O side effects, no UI.
+- `crates/ocean-platform`: OS boundary (Windows/Linux data paths, process control, shortcuts, shell open).
+- `crates/ocean-services`: runtime services (catalogue loading/sync, rig-fit scoring, install/launch, console telemetry, session reports, save backups, dependency checks). No UI types.
+- `crates/oceanlauncher`: native GPUI `0.3.0` frontend only.
 
 ## Code Guidelines
 
@@ -20,7 +20,7 @@ Keep dependencies strictly directional:
 
 ## Local Setup & Checks
 
-1. Fetch wallpapers locally (optional — the launcher falls back cleanly to solid Vice-plum):
+1. Fetch wallpapers locally (optional, the launcher falls back cleanly to solid plum):
    ```sh
    python scripts/fetch-wallpapers.py
    ```
