@@ -4,6 +4,8 @@ A fast, clean-room desktop launcher for **GTA VI PC compatibility layers**, writ
 
 Most launchers get cluttered fast. OceanLauncher goes the other way: sharp `0px` edges, a full-bleed wallpaper with a single `PLAY` button up front, frosted plum-tinted menus behind the tabs, and keyboard support everywhere.
 
+![OceanLauncher Play Screen](docs/screenshots/play.jpg)
+
 ## What it does
 
 - **Play screen:** Opens straight onto the default HD wallpaper with a blurred black fade behind the `PLAY` button and bottom key hints. Hit `W` whenever you want to swap artwork.
@@ -19,6 +21,14 @@ Most launchers get cluttered fast. OceanLauncher goes the other way: sharp `0px`
 It also caches decoded wallpapers in memory (`1080p` sharp, `540p` blurred), keeps slow checks off the UI thread, sizes the window to a sensible 16:9 fit on launch, and hooks into native Windows minimize, maximize, restore, and Snap Layouts.
 
 On a local Windows release build, cold startup and catalogue loading take about `20 ms`, loading 11 ports takes around `32 ms`, decoding a wallpaper set takes roughly `19 ms`, and idle RAM sits around `95 MB`.
+
+## Screenshots
+
+### Ports
+![OceanLauncher Ports Menu](docs/screenshots/ports.jpg)
+
+### Sessions & Telemetry
+![OceanLauncher Sessions Telemetry](docs/screenshots/sessions.jpg)
 
 ## Repo layout
 
