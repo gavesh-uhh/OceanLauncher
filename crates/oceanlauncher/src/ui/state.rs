@@ -6,15 +6,17 @@ pub enum Tab {
     Ports,
     Sessions,
     Saves,
+    Gallery,
     Settings,
 }
 
 impl Tab {
-    pub const ALL: [Tab; 5] = [
+    pub const ALL: [Tab; 6] = [
         Tab::Play,
         Tab::Ports,
         Tab::Sessions,
         Tab::Saves,
+        Tab::Gallery,
         Tab::Settings,
     ];
 
@@ -24,6 +26,7 @@ impl Tab {
             Self::Ports => "ports",
             Self::Sessions => "sessions",
             Self::Saves => "saves",
+            Self::Gallery => "gallery",
             Self::Settings => "settings",
         }
     }
@@ -34,6 +37,7 @@ impl Tab {
             Self::Ports => "PORTS",
             Self::Sessions => "SESSIONS",
             Self::Saves => "SAVES",
+            Self::Gallery => "GALLERY",
             Self::Settings => "SETTINGS",
         }
     }
@@ -44,7 +48,8 @@ impl Tab {
             Self::Ports => 1,
             Self::Sessions => 2,
             Self::Saves => 3,
-            Self::Settings => 4,
+            Self::Gallery => 4,
+            Self::Settings => 5,
         }
     }
 
@@ -63,7 +68,8 @@ impl Tab {
             2 => Some(Self::Ports),
             3 => Some(Self::Sessions),
             4 => Some(Self::Saves),
-            5 => Some(Self::Settings),
+            5 => Some(Self::Gallery),
+            6 => Some(Self::Settings),
             _ => None,
         }
     }
@@ -74,6 +80,7 @@ impl Tab {
             "ports" => Some(Self::Ports),
             "sessions" | "statistics" => Some(Self::Sessions),
             "saves" => Some(Self::Saves),
+            "gallery" | "photos" => Some(Self::Gallery),
             "settings" => Some(Self::Settings),
             _ => None,
         }
@@ -233,7 +240,7 @@ mod tests {
 
     #[test]
     fn tabs_round_trip() {
-        assert_eq!(Tab::ALL.len(), 5);
+        assert_eq!(Tab::ALL.len(), 6);
         for (idx, tab) in Tab::ALL.iter().enumerate() {
             assert_eq!(tab.index(), idx);
             assert_eq!(Tab::from_number((idx + 1) as u8), Some(*tab));

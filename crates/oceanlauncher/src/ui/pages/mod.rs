@@ -1,3 +1,4 @@
+pub mod gallery;
 pub mod play;
 pub mod ports;
 pub mod saves;

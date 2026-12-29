@@ -115,6 +115,13 @@ pub struct OceanApp {
     pub log_analysis: Option<ocean_services::log_analyzer::LogAnalysis>,
     pub last_exit_code: Option<i64>,
 
+    // In-game Photo Gallery
+    pub gallery_photos: Vec<ocean_services::gallery::GalleryPhoto>,
+    pub gallery_idx: usize,
+    pub gallery_decoded: HashMap<String, Arc<RenderImage>>,
+    pub gallery_decoding: HashSet<String>,
+    pub gallery_loading: bool,
+
     pub ports_filter: PortsFilter,
     pub ports_sort: PortsSort,
     pub ports_search: String,
@@ -128,7 +135,9 @@ pub struct OceanApp {
     pub toast_seq: u64,
 
     // Full-bleed HD GTA VI wallpapers: sharp 1080p, menu plum-blur, PLAY blurred-black overlay
+    pub assets_base: PathBuf,
     pub wallpapers: Vec<assets::WallpaperPaths>,
+    pub wallpapers_fetching: bool,
     pub decoded_wallpapers:
         HashMap<usize, (Arc<RenderImage>, Arc<RenderImage>, Option<Arc<RenderImage>>)>,
     wallpaper_loading: HashSet<usize>,
@@ -140,6 +149,7 @@ pub struct OceanApp {
     pub sessions_scroll: ScrollHandle,
     pub saves_scroll: ScrollHandle,
     pub save_editor_scroll: ScrollHandle,
+    pub gallery_scroll: ScrollHandle,
     pub options_scroll: ScrollHandle,
     pub settings_scroll: ScrollHandle,
 
@@ -191,13 +201,24 @@ impl OceanApp {
                     .and_then(|p| p.parent().map(PathBuf::from))
             })
             .unwrap_or_else(|| PathBuf::from("."));
-        let wallpapers = assets::discover_wallpapers(&assets_base);
+        let wallpapers =
+            assets::discover_wallpapers_with_fallback(&assets_base, &snapshot.local_root);
         // Default to the 3rd artwork (wall_03.jpg) on launch.
-        let wallpaper_idx = if wallpapers.is_empty() {
-            0
-        } else {
-            2.min(wallpapers.len() - 1)
-        };
+        let wallpaper_idx = wallpapers
+            .iter()
+            .position(|w| {
+                w.sharp
+                    .file_stem()
+                    .and_then(|s| s.to_str())
+                    .is_some_and(|s| s.eq_ignore_ascii_case("wall_03"))
+            })
+            .unwrap_or_else(|| {
+                if wallpapers.is_empty() {
+                    0
+                } else {
+                    2.min(wallpapers.len() - 1)
+                }
+            });
 
         // Always open on the clean full-bleed GTA VI wallpaper front screen.
         let active_tab = Tab::Play;
@@ -278,6 +299,11 @@ impl OceanApp {
             compare_baseline_session: None,
             log_analysis: None,
             last_exit_code: None,
+            gallery_photos: Vec::new(),
+            gallery_idx: 0,
+            gallery_decoded: HashMap::new(),
+            gallery_decoding: HashSet::new(),
+            gallery_loading: false,
             ports_filter: PortsFilter::All,
             ports_sort: PortsSort::Fit,
             ports_search: String::new(),
@@ -288,7 +314,9 @@ impl OceanApp {
             confirm: None,
             toast: None,
             toast_seq: 0,
+            assets_base,
             wallpapers,
+            wallpapers_fetching: false,
             decoded_wallpapers: HashMap::new(),
             wallpaper_loading: HashSet::new(),
             wallpaper_idx,
@@ -298,6 +326,7 @@ impl OceanApp {
             sessions_scroll: ScrollHandle::new(),
             saves_scroll: ScrollHandle::new(),
             save_editor_scroll: ScrollHandle::new(),
+            gallery_scroll: ScrollHandle::new(),
             options_scroll: ScrollHandle::new(),
             settings_scroll: ScrollHandle::new(),
             active_task: None,
@@ -334,6 +363,9 @@ impl OceanApp {
                 if self.saves_section == SavesSection::Editor {
                     self.reload_save_editor_async(cx);
                 }
+            }
+            if tab == Tab::Gallery {
+                self.reload_gallery_async(cx);
             }
             if tab == Tab::Settings {
                 self.refresh_runtimes();
@@ -563,6 +595,9 @@ impl OceanApp {
                         self.reload_state(ocean_services::progress::RefreshKind::Sessions);
                         cx.notify();
                     }
+                    Tab::Gallery => {
+                        self.reload_gallery_async(cx);
+                    }
                 }
                 return;
             }
@@ -600,6 +635,7 @@ impl OceanApp {
             Tab::Ports => pages::ports::handle_key(self, key, cx),
             Tab::Sessions => pages::sessions::handle_key(self, key, cx),
             Tab::Saves => pages::saves::handle_key(self, key, cx),
+            Tab::Gallery => pages::gallery::handle_key(self, key, cx),
             Tab::Settings => pages::settings::handle_key(self, key, cx),
         }
     }
@@ -1154,6 +1190,24 @@ impl OceanApp {
                             cx.listener(|this, _, _, cx| this.select_tab(Tab::Play, cx)),
                         ));
                 }
+                Tab::Gallery => {
+                    prompts = prompts
+                        .child(
+                            widgets::gta_prompt("pr-exp", "EXPORT", "X").on_click(cx.listener(
+                                |this, _, _, cx| {
+                                    this.export_selected_photo(cx);
+                                },
+                            )),
+                        )
+                        .child(widgets::gta_prompt("pr-ref", "REFRESH", "R").on_click(
+                            cx.listener(|this, _, _, cx| {
+                                this.reload_gallery_async(cx);
+                            }),
+                        ))
+                        .child(widgets::gta_prompt("pr-back", "BACK", "ESC").on_click(
+                            cx.listener(|this, _, _, cx| this.select_tab(Tab::Play, cx)),
+                        ));
+                }
                 Tab::Sessions | Tab::Saves => {
                     if self.active_tab == Tab::Sessions && self.sessions.reports.len() >= 2 {
                         prompts = prompts.child(
@@ -1342,6 +1396,9 @@ impl Render for OceanApp {
                 let next_idx = (self.wallpaper_idx + 1) % self.wallpapers.len();
                 self.ensure_wallpaper_loaded(next_idx, cx);
             }
+            if self.wallpapers.len() < ocean_services::wallpapers::SOURCES.len() {
+                self.fetch_wallpapers_async(false, false, cx);
+            }
             self.check_deps_async(false, cx);
             if self.snapshot.settings.boolean("checkOnStart", true) {
                 self.check_app_update_async(false, cx);
@@ -1489,6 +1546,7 @@ impl Render for OceanApp {
                 Tab::Ports => pages::ports::render(self, cx),
                 Tab::Sessions => pages::sessions::render(self, cx),
                 Tab::Saves => pages::saves::render(self, cx),
+                Tab::Gallery => pages::gallery::render(self, cx),
                 Tab::Settings => pages::settings::render(self, cx),
             }
         };

@@ -68,8 +68,35 @@ pub struct WallpaperPaths {
 
 /// Discovers wallpaper sets inside `<base>/Data/wallpapers`.
 pub fn discover_wallpapers(base: &Path) -> Vec<WallpaperPaths> {
-    let dir = base.join("Data").join("wallpapers");
-    let mut sharp_files: Vec<PathBuf> = fs::read_dir(&dir)
+    discover_in_dir(&base.join("Data").join("wallpapers"))
+}
+
+/// Discovers wallpaper sets across `<assets_base>/Data/wallpapers` and `<local_root>/wallpapers`,
+/// preferring packaged/dev copies and filling any missing stems from the writable local cache.
+pub fn discover_wallpapers_with_fallback(assets_base: &Path, local_root: &Path) -> Vec<WallpaperPaths> {
+    use std::collections::BTreeMap;
+    let mut by_stem: BTreeMap<String, WallpaperPaths> = BTreeMap::new();
+    for dir in [
+        assets_base.join("Data").join("wallpapers"),
+        local_root.join("wallpapers"),
+    ] {
+        for item in discover_in_dir(&dir) {
+            let stem = item
+                .sharp
+                .file_stem()
+                .and_then(|s| s.to_str())
+                .unwrap_or("")
+                .to_ascii_lowercase();
+            if !stem.is_empty() {
+                by_stem.entry(stem).or_insert(item);
+            }
+        }
+    }
+    by_stem.into_values().collect()
+}
+
+fn discover_in_dir(dir: &Path) -> Vec<WallpaperPaths> {
+    let mut sharp_files: Vec<PathBuf> = fs::read_dir(dir)
         .ok()
         .into_iter()
         .flatten()

@@ -1094,6 +1094,49 @@ fn render_launcher_detail(
                         this.pick_game_folder(cx);
                     })),
             );
+    } else if active_item.id == "wallpaper" {
+        let total_sources = ocean_services::wallpapers::SOURCES.len();
+        let installed = app.wallpapers.len();
+        let all_installed = installed >= total_sources;
+        let cache_dir = ocean_services::wallpapers::wallpapers_dir(&app.snapshot.local_root);
+        right = right
+            .child(widgets::gta_detail_body(format!(
+                "{installed} / {total_sources} HD artworks installed (auto-downloaded on first launch)"
+            )))
+            .child(widgets::gta_detail_body(format!(
+                "Cache folder: {}",
+                cache_dir.display()
+            )))
+            .child(
+                div()
+                    .pt(px(6.0))
+                    .flex()
+                    .flex_wrap()
+                    .gap(px(10.0))
+                    .child(
+                        widgets::gta_action_button(
+                            "set-wall-fetch",
+                            if app.wallpapers_fetching {
+                                "DOWNLOADING..."
+                            } else if all_installed {
+                                "RE-DOWNLOAD ALL"
+                            } else {
+                                "DOWNLOAD WALLPAPERS"
+                            },
+                            true,
+                            false,
+                        )
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.fetch_wallpapers_async(all_installed, true, cx);
+                        })),
+                    )
+                    .child(
+                        widgets::gta_action_button("set-wall-folder", "OPEN FOLDER", false, false)
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.open_wallpapers_folder(cx);
+                            })),
+                    ),
+            );
     } else if active_item.id == "app_updates" {
         right = right.child(widgets::gta_detail_body(format!(
             "Current version: v{}",

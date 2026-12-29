@@ -91,7 +91,10 @@ fn run_diag() -> ExitCode {
         .as_ref()
         .map(|l| l.root().to_path_buf())
         .unwrap_or(exe_dir);
-    let wallpapers = oceanlauncher_app::ui::assets::discover_wallpapers(&assets_base);
+    let wallpapers = oceanlauncher_app::ui::assets::discover_wallpapers_with_fallback(
+        &assets_base,
+        &local_root,
+    );
 
     let t_wall = Instant::now();
     let wall_dims = wallpapers.first().and_then(|w| {

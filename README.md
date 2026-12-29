@@ -14,8 +14,9 @@ Most launchers get cluttered fast. OceanLauncher goes the other way: sharp `0px`
 - **Live console:** Streams stdout/stderr while a port runs (including the resolved launch env), next to live FPS, average FPS, 1% low, CPU, RAM, and VRAM numbers and graphs.
 - **Sessions:** Keeps past play sessions with frame rate and system-load graphs plus frame-time band bars.
 - **Saves & Save Editor:** Create named backups, toggle automatic backups before launch or after exit, restore/delete snapshots, or export everything to a ZIP. Switch to the `SAVE EDITOR` sub-tab to edit Pocket Cash, BuckMe Checking, Family Savings, Player Health, Player Armor, and Save Title with automatic backups, decryption read-back checks, and safe `v<N+1>` commits. Encryption keys are never bundled in the repo and stay local in `%LOCALAPPDATA%\OceanLauncher\save-keys.json`.
-- **Settings & Presets:** Split into `PRESETS & TUNING` (6 built-in profiles plus an editable, persistent `Custom` profile that auto-applies to `options.json`, `flags.json`, and `settings.ini`) and `LAUNCHER` (game folder, wallpaper, console, reports, auto-backups, reduced motion, and tool checks for Git, Rust, Visual C++ runtime, and DXC).
-- **Controls:** Everything works with a mouse or keyboard (`Q`/`E` to switch tabs, `1`-`5` to jump straight to one, `Tab` to switch sub-tabs, arrow keys to move and step values, `Enter` to activate, `W` for wallpaper, `O` for options, `C` for console, `R` to refresh, `Esc` to go back). You can also drag the window from anywhere across the top header or open Play wallpaper.
+- **Gallery:** Automatically reads in-game phone camera photos straight out of `7952987A\storage\` (`ASAV` containers with embedded JPEGs) and `screenshots\`, deduplicates thumbnails, shows live previews, copies images to the clipboard for instant sharing (`Ctrl+V`), opens them in your viewer, or exports individual and batch `.jpg`/`.png` files.
+- **Settings & Presets:** Split into `PRESETS & TUNING` (6 built-in profiles plus an editable, persistent `Custom` profile that auto-applies to `options.json`, `flags.json`, and `settings.ini`), `GRAPHICS INI`, `RUNTIMES`, and `LAUNCHER` (game folder, wallpaper auto-download, console, reports, auto-backups, update checks, reduced motion, and tool checks).
+- **Controls:** Everything works with a mouse or keyboard (`Q`/`E` to switch tabs, `1`-`6` to jump straight to one, `Tab` to switch sub-tabs, arrow keys to move and step values, `Enter` to activate, `W` for wallpaper, `O` for options, `C` for console, `R` to refresh, `Esc` to go back). You can also drag the window from anywhere across the top header or open Play wallpaper.
 - **Portable mode:** Drop an empty `portable.txt` next to the executable and all settings, caches, saves, and sessions stay inside `./data/`.
 
 It also caches decoded wallpapers in memory (`1080p` sharp, `540p` blurred), keeps slow checks off the UI thread, sizes the window to a sensible 16:9 fit on launch, and hooks into native Windows minimize, maximize, restore, and Snap Layouts.
@@ -45,15 +46,15 @@ On a local Windows release build, cold startup and catalogue loading take about 
 
 You'll need **Rust `1.100.1`** (pinned in [`rust-toolchain.toml`](rust-toolchain.toml)) and **Python 3** with Pillow (`pip install pillow`) if you want the wallpapers. On Windows, MSVC with the Windows SDK is the easiest path; MinGW-w64 GNU works too with the shader step below. On Linux, install the system libraries GPUI expects (`wayland`/`x11`/`fontconfig`).
 
-### 1. Wallpapers (optional)
+### 1. Wallpapers (automatic)
 
-Wallpapers aren't committed to git. To grab them and build the blurred backdrops locally:
+OceanLauncher automatically downloads all 6 official HD artworks and generates the frosted Vice-plum and blurred-black Play overlays in pure Rust on first launch (no Python needed). You can also re-download them anytime in `SETTINGS -> LAUNCHER -> Wallpaper`.
+
+If you want to pre-populate `Data/wallpapers/` from source for offline packaging, the optional helper script is still included:
 
 ```sh
 python scripts/fetch-wallpapers.py
 ```
-
-If you skip this, the app still runs fine on its solid plum background.
 
 ### 2. GPUI shaders (Windows MinGW-w64 only)
 

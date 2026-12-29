@@ -7,8 +7,8 @@ use gpui::Context;
 use serde_json::{Value, json};
 use ocean_services::progress::{AppEvent, RefreshKind, Reporter};
 use ocean_services::{
-    catalogue_sync, deps, ini_editor, install, log_analyzer, option_menu, ports, presets,
-    runtimes, save_editor, saves_ops, sessions, shortcuts, store, updates,
+    catalogue_sync, deps, gallery, ini_editor, install, log_analyzer, option_menu, ports, presets,
+    runtimes, save_editor, saves_ops, sessions, shortcuts, store, updates, wallpapers,
 };
 
 const SHORTCUT_ICON_ICO: &[u8] = include_bytes!("../../assets/icons/gtavi-shortcut.ico");
@@ -1204,6 +1204,330 @@ impl OceanApp {
             return;
         };
         if let Err(err) = ocean_platform::open_path(&path) {
+            self.show_toast(err, false, cx);
+        }
+    }
+
+    // -----------------------------------------------------------------------
+    // Built-in GTA VI Wallpaper Downloader & Blur Processor
+    // -----------------------------------------------------------------------
+
+    pub fn fetch_wallpapers_async(
+        &mut self,
+        force: bool,
+        notify_toast: bool,
+        cx: &mut Context<Self>,
+    ) {
+        if self.wallpapers_fetching {
+            return;
+        }
+        let local_root = self.snapshot.local_root.clone();
+        let assets_base = self.assets_base.clone();
+        let out_dir = wallpapers::wallpapers_dir(&local_root);
+        let data_dir = assets_base.join("Data").join("wallpapers");
+
+        let queue: Vec<wallpapers::WallpaperSource> = wallpapers::fetch_order()
+            .into_iter()
+            .filter(|src| {
+                force
+                    || (!wallpapers::has_wallpaper_set(&data_dir, src.id)
+                        && !wallpapers::has_wallpaper_set(&out_dir, src.id))
+            })
+            .collect();
+
+        if queue.is_empty() {
+            if notify_toast {
+                self.show_toast("All 6 HD wallpapers are already installed", true, cx);
+            }
+            return;
+        }
+
+        let total = queue.len();
+        let settings = self.snapshot.settings.clone();
+        self.wallpapers_fetching = true;
+        self.active_task = Some((
+            "wallpapers".to_owned(),
+            format!("Downloading GTA VI wallpapers (0/{total})..."),
+            Some(0.0),
+        ));
+        if notify_toast {
+            self.show_toast(format!("Downloading {total} HD wallpaper(s)..."), true, cx);
+        } else {
+            cx.notify();
+        }
+
+        cx.spawn(async move |this, cx| {
+            let mut ok_count = 0usize;
+            let mut first_err: Option<String> = None;
+
+            for (idx, src) in queue.into_iter().enumerate() {
+                let target_dir = out_dir.clone();
+                let settings_clone = settings.clone();
+                let res = cx
+                    .background_executor()
+                    .spawn(async move {
+                        wallpapers::fetch_one(&target_dir, src, Some(&settings_clone))
+                    })
+                    .await;
+
+                let done = idx + 1;
+                let pct = (done as f64 / total as f64) * 100.0;
+                match res {
+                    Ok(()) => ok_count += 1,
+                    Err(err) => {
+                        if first_err.is_none() {
+                            first_err = Some(err);
+                        }
+                    }
+                }
+
+                let still_open = this
+                    .update(cx, |app, cx| {
+                        let had_none = app.wallpapers.is_empty();
+                        app.wallpapers = super::assets::discover_wallpapers_with_fallback(
+                            &app.assets_base,
+                            &app.snapshot.local_root,
+                        );
+                        if force {
+                            app.decoded_wallpapers.clear();
+                        }
+                        if had_none && !app.wallpapers.is_empty() {
+                            app.wallpaper_idx = app
+                                .wallpapers
+                                .iter()
+                                .position(|w| {
+                                    w.sharp
+                                        .file_stem()
+                                        .and_then(|s| s.to_str())
+                                        .is_some_and(|s| s.eq_ignore_ascii_case("wall_03"))
+                                })
+                                .unwrap_or(0);
+                            app.wallpaper_seq = app.wallpaper_seq.wrapping_add(1);
+                        }
+                        if !app.wallpapers.is_empty() {
+                            app.wallpaper_idx = app.wallpaper_idx.min(app.wallpapers.len() - 1);
+                            app.ensure_wallpaper_loaded(app.wallpaper_idx, cx);
+                        }
+                        app.active_task = Some((
+                            "wallpapers".to_owned(),
+                            format!("Downloading GTA VI wallpapers ({done}/{total})..."),
+                            Some(pct),
+                        ));
+                        cx.notify();
+                    })
+                    .is_ok();
+                if !still_open {
+                    return;
+                }
+            }
+
+            let _ = this.update(cx, |app, cx| {
+                app.wallpapers_fetching = false;
+                app.active_task = None;
+                if ok_count > 0 {
+                    if notify_toast || first_err.is_none() {
+                        app.show_toast(
+                            format!("Downloaded {ok_count}/{total} HD GTA VI wallpapers"),
+                            first_err.is_none(),
+                            cx,
+                        );
+                    } else if let Some(err) = first_err {
+                        app.show_toast(format!("Wallpaper fetch warning: {err}"), false, cx);
+                    }
+                } else if let Some(err) = first_err {
+                    app.show_toast(format!("Wallpaper download failed: {err}"), false, cx);
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub fn open_wallpapers_folder(&mut self, cx: &mut Context<Self>) {
+        let data_dir = self.assets_base.join("Data").join("wallpapers");
+        let cache_dir = wallpapers::wallpapers_dir(&self.snapshot.local_root);
+        let target = if data_dir.is_dir() && !wallpapers::has_wallpaper_set(&cache_dir, "wall_03") {
+            data_dir
+        } else {
+            let _ = std::fs::create_dir_all(&cache_dir);
+            cache_dir
+        };
+        if let Err(err) = ocean_platform::open_path(&target) {
+            self.show_toast(err, false, cx);
+        }
+    }
+
+    // -----------------------------------------------------------------------
+    // In-Game Photo Gallery actions
+    // -----------------------------------------------------------------------
+
+    pub fn reload_gallery_async(&mut self, cx: &mut Context<Self>) {
+        if self.gallery_loading {
+            return;
+        }
+        self.gallery_loading = true;
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let photos = cx
+                .background_executor()
+                .spawn(async move { gallery::discover_photos() })
+                .await;
+            let _ = this.update(cx, |app, cx| {
+                app.gallery_loading = false;
+                app.gallery_photos = photos;
+                if app.gallery_photos.is_empty() {
+                    app.gallery_idx = 0;
+                } else {
+                    app.gallery_idx = app.gallery_idx.min(app.gallery_photos.len() - 1);
+                    app.ensure_gallery_photo_decoded(app.gallery_idx, cx);
+                    if app.gallery_idx + 1 < app.gallery_photos.len() {
+                        app.ensure_gallery_photo_decoded(app.gallery_idx + 1, cx);
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub fn ensure_gallery_photo_decoded(&mut self, idx: usize, cx: &mut Context<Self>) {
+        let Some(photo) = self.gallery_photos.get(idx).cloned() else {
+            return;
+        };
+        if self.gallery_decoded.contains_key(&photo.id)
+            || self.gallery_decoding.contains(&photo.id)
+        {
+            return;
+        }
+        let id = photo.id.clone();
+        self.gallery_decoding.insert(id.clone());
+        cx.spawn(async move |this, cx| {
+            let decoded = cx
+                .background_executor()
+                .spawn(async move {
+                    let bytes = gallery::extract_image_bytes(&photo).ok()?;
+                    let mut buf = image::load_from_memory(&bytes).ok()?.to_rgba8();
+                    for px in buf.as_mut().chunks_exact_mut(4) {
+                        px.swap(0, 2);
+                    }
+                    Some(std::sync::Arc::new(gpui::RenderImage::new([
+                        image::Frame::new(buf),
+                    ])))
+                })
+                .await;
+            let _ = this.update(cx, |app, cx| {
+                app.gallery_decoding.remove(&id);
+                if let Some(img) = decoded {
+                    if app.gallery_decoded.len() >= 24 {
+                        app.gallery_decoded.clear();
+                    }
+                    app.gallery_decoded.insert(id, img);
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    pub fn export_selected_photo(&mut self, cx: &mut Context<Self>) {
+        let Some(photo) = self.gallery_photos.get(self.gallery_idx).cloned() else {
+            self.show_toast("No photo selected", false, cx);
+            return;
+        };
+        let suggested = gallery::suggested_filename(&photo);
+        let ext = photo.extension();
+        let Some(dest) = rfd::FileDialog::new()
+            .set_title("Export GTA VI photo")
+            .set_file_name(&suggested)
+            .add_filter("Image", &[ext])
+            .save_file()
+        else {
+            return;
+        };
+        match gallery::export_photo(&photo, &dest) {
+            Ok(path) => {
+                let name = path
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .unwrap_or("photo");
+                self.show_toast(format!("Exported {name}"), true, cx);
+            }
+            Err(err) => self.show_toast(format!("Export failed: {err}"), false, cx),
+        }
+    }
+
+    pub fn export_all_gallery_photos(&mut self, cx: &mut Context<Self>) {
+        if self.gallery_photos.is_empty() {
+            self.show_toast("No photos to export", false, cx);
+            return;
+        }
+        let Some(dest_dir) = rfd::FileDialog::new()
+            .set_title("Choose folder to export all GTA VI photos")
+            .pick_folder()
+        else {
+            return;
+        };
+        let photos = self.gallery_photos.clone();
+        self.show_toast(format!("Exporting {} photo(s)...", photos.len()), true, cx);
+        cx.spawn(async move |this, cx| {
+            let dir_copy = dest_dir.clone();
+            let res = cx
+                .background_executor()
+                .spawn(async move { gallery::export_all_photos(&photos, &dir_copy) })
+                .await;
+            let _ = this.update(cx, |app, cx| match res {
+                Ok(n) => {
+                    let _ = ocean_platform::open_path(&dest_dir);
+                    app.show_toast(format!("Exported {n} photo(s)"), true, cx);
+                }
+                Err(err) => app.show_toast(format!("Export all failed: {err}"), false, cx),
+            });
+        })
+        .detach();
+    }
+
+    pub fn copy_selected_photo_clipboard(&mut self, cx: &mut Context<Self>) {
+        let Some(photo) = self.gallery_photos.get(self.gallery_idx).cloned() else {
+            self.show_toast("No photo selected", false, cx);
+            return;
+        };
+        let local_root = self.snapshot.local_root.clone();
+        self.show_toast("Copying photo to clipboard...", true, cx);
+        cx.spawn(async move |this, cx| {
+            let res = cx
+                .background_executor()
+                .spawn(async move { gallery::copy_photo_to_clipboard(&local_root, &photo) })
+                .await;
+            let _ = this.update(cx, |app, cx| match res {
+                Ok(()) => app.show_toast("Copied photo to clipboard (Ctrl+V to share)", true, cx),
+                Err(err) => app.show_toast(format!("Copy failed: {err}"), false, cx),
+            });
+        })
+        .detach();
+    }
+
+    pub fn open_selected_photo_external(&mut self, cx: &mut Context<Self>) {
+        let Some(photo) = self.gallery_photos.get(self.gallery_idx).cloned() else {
+            self.show_toast("No photo selected", false, cx);
+            return;
+        };
+        match gallery::open_photo_in_viewer(&self.snapshot.local_root, &photo) {
+            Ok(_) => self.show_toast("Opened photo in viewer", true, cx),
+            Err(err) => self.show_toast(format!("Could not open photo: {err}"), false, cx),
+        }
+    }
+
+    pub fn open_gallery_source_folder(&mut self, cx: &mut Context<Self>) {
+        let target = self
+            .gallery_photos
+            .get(self.gallery_idx)
+            .and_then(|p| p.path.parent().map(std::path::Path::to_path_buf))
+            .or_else(|| gallery::default_larp_data_dir().map(|d| d.join("7952987A").join("storage")));
+        let Some(folder) = target else {
+            self.show_toast("Game photo folder not found", false, cx);
+            return;
+        };
+        if let Err(err) = ocean_platform::open_path(&folder) {
             self.show_toast(err, false, cx);
         }
     }

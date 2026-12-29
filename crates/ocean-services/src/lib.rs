@@ -6,6 +6,7 @@ pub mod catalogue_sync;
 pub mod console;
 pub mod deps;
 mod error;
+pub mod gallery;
 pub mod install;
 pub mod ini_editor;
 pub mod log_analyzer;
@@ -26,5 +27,6 @@ pub mod shortcuts;
 pub mod startup;
 pub mod store;
 pub mod updates;
+pub mod wallpapers;
 
 pub use error::ServiceError;
