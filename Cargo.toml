@@ -8,7 +8,7 @@ members = [
 ]
 
 [workspace.package]
-version = "1.0.1"
+version = "1.0.2"
 edition = "2024"
 license = "Apache-2.0"
 rust-version = "1.100.1"
@@ -27,7 +27,6 @@ sysinfo = "0.31"
 ureq = { version = "2.12", default-features = false, features = ["tls", "gzip"] }
 image = { version = "0.25.1", default-features = false, features = ["png", "jpeg"] }
 zip = { version = "0.6", default-features = false, features = ["deflate"] }
-rfd = { version = "0.15", default-features = false, features = ["xdg-portal", "async-std"] }
 ocean-core = { path = "crates/ocean-core" }
 ocean-platform = { path = "crates/ocean-platform" }
 ocean-services = { path = "crates/ocean-services" }

@@ -117,7 +117,7 @@ const PRESET_ITEMS: [SettingDef; 15] = [
     },
 ];
 
-const LAUNCHER_ITEMS: [SettingDef; 10] = [
+const LAUNCHER_ITEMS: [SettingDef; 11] = [
     SettingDef {
         id: "game_folder",
         label: "Game Folder",
@@ -125,10 +125,16 @@ const LAUNCHER_ITEMS: [SettingDef; 10] = [
         desc: "Points OceanLauncher at your extracted GTA VI game directory.",
     },
     SettingDef {
+        id: "ports_folder",
+        label: "Ports Folder",
+        title: "PORTS INSTALL FOLDER",
+        desc: "Where downloaded compatibility ports, runtime DLLs, shader caches, and logs are stored. Cannot overlap your game folder or a drive root.",
+    },
+    SettingDef {
         id: "wallpaper",
         label: "Wallpaper",
         title: "BACKGROUND WALLPAPER",
-        desc: "Cycles through the official HD GTA VI artworks shown on the front screen and blurred behind every menu.",
+        desc: "Switches the background image shown on the Play screen and behind menus.",
     },
     SettingDef {
         id: "showConsole",
@@ -458,6 +464,7 @@ fn activate_item(app: &mut OceanApp, id: &str, delta: isize, cx: &mut Context<Oc
 
         // --- Launcher items ---
         "game_folder" => app.pick_game_folder(cx),
+        "ports_folder" => app.pick_ports_folder(cx),
         "wallpaper" => app.cycle_wallpaper_delta(delta, cx),
         "deps" => app.check_deps(cx),
         "showConsole" => {
@@ -833,6 +840,22 @@ fn render_launcher_rows(
                         selected,
                     )
                 }
+                "ports_folder" => {
+                    let short = s
+                        .workspace_root()
+                        .and_then(|p| std::path::Path::new(p).file_name())
+                        .map(|n| n.to_string_lossy().into_owned())
+                        .unwrap_or_else(|| "Default".to_owned());
+                    widgets::gta_list_row(
+                        format!("set-{id}"),
+                        item.label,
+                        Some(short),
+                        None,
+                        false,
+                        None,
+                        selected,
+                    )
+                }
                 "wallpaper" => widgets::gta_list_row(
                     format!("set-{id}"),
                     item.label,
@@ -1088,12 +1111,66 @@ fn render_launcher_detail(
                 s.string("gameFolder").unwrap_or("Not set").to_owned(),
             ))
             .child(
-                widgets::gta_action_button("set-browse-btn", "BROWSE FOLDER", true, false)
-                    .w(px(180.0))
+                div()
+                    .pt(px(6.0))
+                    .flex()
+                    .flex_wrap()
+                    .gap(px(10.0))
+                    .child(
+                        widgets::gta_action_button("set-browse-btn", "BROWSE FOLDER", true, false)
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.pick_game_folder(cx);
+                            })),
+                    )
+                    .child(
+                        widgets::gta_action_button("set-rerun-setup", "RE-RUN SETUP", false, false)
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.open_setup_wizard(cx);
+                            })),
+                    ),
+            );
+    } else if active_item.id == "ports_folder" {
+        let is_custom = s.workspace_root().is_some();
+        let resolved = ocean_services::ports::workspace_path(&app.snapshot.local_root, s);
+        let mut btns = div()
+            .pt(px(6.0))
+            .flex()
+            .flex_wrap()
+            .gap(px(10.0))
+            .child(
+                widgets::gta_action_button("set-ports-browse", "BROWSE FOLDER", true, false)
                     .on_click(cx.listener(|this, _, _, cx| {
-                        this.pick_game_folder(cx);
+                        this.pick_ports_folder(cx);
+                    })),
+            )
+            .child(
+                widgets::gta_action_button("set-ports-open", "OPEN FOLDER", false, false)
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.open_ports_workspace_folder(cx);
                     })),
             );
+        if is_custom {
+            btns = btns.child(
+                widgets::gta_action_button("set-ports-default", "USE DEFAULT", false, false)
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.reset_ports_folder_default(cx);
+                    })),
+            );
+        }
+        btns = btns.child(
+            widgets::gta_action_button("set-ports-setup", "RE-RUN SETUP", false, false).on_click(
+                cx.listener(|this, _, _, cx| {
+                    this.open_setup_wizard(cx);
+                }),
+            ),
+        );
+        right = right
+            .child(widgets::gta_detail_body(format!(
+                "{}  ({})",
+                resolved.display(),
+                if is_custom { "Custom" } else { "Default" }
+            )))
+            .child(btns);
     } else if active_item.id == "wallpaper" {
         let total_sources = ocean_services::wallpapers::SOURCES.len();
         let installed = app.wallpapers.len();
@@ -1101,7 +1178,7 @@ fn render_launcher_detail(
         let cache_dir = ocean_services::wallpapers::wallpapers_dir(&app.snapshot.local_root);
         right = right
             .child(widgets::gta_detail_body(format!(
-                "{installed} / {total_sources} HD artworks installed (auto-downloaded on first launch)"
+                "{installed} / {total_sources} backgrounds cached"
             )))
             .child(widgets::gta_detail_body(format!(
                 "Cache folder: {}",

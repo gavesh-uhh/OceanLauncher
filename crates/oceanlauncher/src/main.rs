@@ -15,6 +15,7 @@ OceanLauncher - Leonida Edition
   --help          Show this text
   --selftest      Run the backend self-test
   --diag          Print startup, catalogue, and wallpaper diagnostics
+  --setup         Open the first-run folder setup wizard
   --launch <id>   Launch a port directly in the background (no window)";
 
 fn run_headless_launch(port_id: &str) -> ExitCode {
@@ -146,7 +147,34 @@ fn run_diag() -> ExitCode {
     }
 }
 
+fn install_panic_hook() {
+    std::panic::set_hook(Box::new(|info| {
+        let local_root = ocean_platform::app_local_root();
+        let _ = std::fs::create_dir_all(&local_root);
+        let log_path = local_root.join("crash.log");
+        let location = info
+            .location()
+            .map(|l| format!("{}:{}:{}", l.file(), l.line(), l.column()))
+            .unwrap_or_else(|| "unknown location".to_owned());
+        let payload = if let Some(s) = info.payload().downcast_ref::<&str>() {
+            (*s).to_owned()
+        } else if let Some(s) = info.payload().downcast_ref::<String>() {
+            s.clone()
+        } else {
+            "non-string panic payload".to_owned()
+        };
+        if let Ok(mut file) = OpenOptions::new().create(true).append(true).open(&log_path) {
+            let _ = writeln!(
+                file,
+                "[{}] PANIC at {location}: {payload}",
+                ocean_services::store::now_iso()
+            );
+        }
+    }));
+}
+
 fn main() -> ExitCode {
+    install_panic_hook();
     if let Some(flag) = env::args().nth(1) {
         // Silent background launch for Desktop shortcuts: NEVER attach a console or open the UI.
         if flag.eq_ignore_ascii_case("--launch") {
@@ -154,6 +182,11 @@ fn main() -> ExitCode {
                 return ExitCode::from(2);
             };
             return run_headless_launch(&port_id);
+        }
+
+        if flag.eq_ignore_ascii_case("--setup") {
+            oceanlauncher_app::ui::run_with_options(true);
+            return ExitCode::SUCCESS;
         }
 
         ocean_platform::attach_parent_console();

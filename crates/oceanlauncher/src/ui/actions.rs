@@ -15,7 +15,40 @@ const SHORTCUT_ICON_ICO: &[u8] = include_bytes!("../../assets/icons/gtavi-shortc
 
 use super::app::OceanApp;
 use super::options::OptionsState;
-use super::state::Toast;
+use super::setup::SetupStep;
+use super::state::{Tab, Toast};
+
+fn default_pictures_dir() -> std::path::PathBuf {
+    let home = std::env::var_os("USERPROFILE")
+        .or_else(|| std::env::var_os("HOME"))
+        .map(std::path::PathBuf::from);
+    if let Some(h) = home {
+        let pics = h.join("Pictures");
+        if pics.is_dir() {
+            return pics;
+        }
+        if h.is_dir() {
+            return h;
+        }
+    }
+    std::path::PathBuf::new()
+}
+
+fn decode_gallery_preview(photo: &gallery::GalleryPhoto) -> Option<std::sync::Arc<gpui::RenderImage>> {
+    let bytes = gallery::extract_image_bytes(photo).ok()?;
+    let mut img = image::load_from_memory(&bytes).ok()?;
+    if img.width() > 960 {
+        let new_h = ((u64::from(img.height()) * 960) / u64::from(img.width().max(1))).max(1) as u32;
+        img = img.resize_exact(960, new_h, image::imageops::FilterType::Triangle);
+    }
+    let mut buf = img.to_rgba8();
+    for px in buf.as_mut().chunks_exact_mut(4) {
+        px.swap(0, 2);
+    }
+    Some(std::sync::Arc::new(gpui::RenderImage::new([
+        image::Frame::new(buf),
+    ])))
+}
 
 impl OceanApp {
     pub fn show_toast(&mut self, text: impl Into<String>, ok: bool, cx: &mut Context<Self>) {
@@ -563,14 +596,260 @@ impl OceanApp {
     }
 
     pub fn pick_game_folder(&mut self, cx: &mut Context<Self>) {
-        if let Some(folder) = rfd::FileDialog::new()
-            .set_title("Select GTA VI game folder")
-            .pick_folder()
-        {
+        let rx = cx.prompt_for_paths(gpui::PathPromptOptions {
+            files: false,
+            directories: true,
+            multiple: false,
+            prompt: Some("Select Game Folder".into()),
+        });
+        cx.spawn(async move |this, cx| {
+            let folder = match rx.await {
+                Ok(Ok(Some(mut paths))) => paths.pop(),
+                Ok(Ok(None)) | Err(_) => return,
+                Ok(Err(err)) => {
+                    let _ = this.update(cx, |app, cx| {
+                        app.show_toast(format!("Folder picker failed: {err}"), false, cx);
+                    });
+                    return;
+                }
+            };
+            let Some(folder) = folder else {
+                return;
+            };
             let path_str = folder.to_string_lossy().into_owned();
-            self.save_setting("gameFolder", json!(path_str), cx);
-            self.reload_state(RefreshKind::Ports);
+            let _ = this.update(cx, |app, cx| {
+                app.save_setting("gameFolder", json!(path_str), cx);
+                app.reload_state(RefreshKind::Ports);
+            });
+        })
+        .detach();
+    }
+
+    pub fn pick_ports_folder(&mut self, cx: &mut Context<Self>) {
+        let game_folder = self.snapshot.settings.game_folder().map(std::path::PathBuf::from);
+        let rx = cx.prompt_for_paths(gpui::PathPromptOptions {
+            files: false,
+            directories: true,
+            multiple: false,
+            prompt: Some("Select Ports Folder".into()),
+        });
+        cx.spawn(async move |this, cx| {
+            let folder = match rx.await {
+                Ok(Ok(Some(mut paths))) => paths.pop(),
+                Ok(Ok(None)) | Err(_) => return,
+                Ok(Err(err)) => {
+                    let _ = this.update(cx, |app, cx| {
+                        app.show_toast(format!("Folder picker failed: {err}"), false, cx);
+                    });
+                    return;
+                }
+            };
+            let Some(folder) = folder else {
+                return;
+            };
+            let check = ports::validate_ports_workspace(&folder, game_folder.as_deref());
+            let path_str = folder.to_string_lossy().into_owned();
+            let _ = this.update(cx, |app, cx| match check {
+                Ok(()) => {
+                    app.save_setting("workspaceRoot", json!(path_str), cx);
+                    app.reload_state(RefreshKind::All);
+                    app.show_toast(format!("Ports folder set to {path_str}"), true, cx);
+                }
+                Err(err) => {
+                    app.show_toast(err, false, cx);
+                }
+            });
+        })
+        .detach();
+    }
+
+    pub fn reset_ports_folder_default(&mut self, cx: &mut Context<Self>) {
+        self.save_setting("workspaceRoot", Value::Null, cx);
+        self.reload_state(RefreshKind::All);
+        self.show_toast("Reset ports folder to default", true, cx);
+    }
+
+    pub fn open_ports_workspace_folder(&mut self, cx: &mut Context<Self>) {
+        let folder = ports::workspace_path(&self.snapshot.local_root, &self.snapshot.settings);
+        let _ = std::fs::create_dir_all(&folder);
+        if let Err(err) = ocean_platform::open_path(&folder) {
+            self.show_toast(err, false, cx);
         }
+    }
+
+    // -----------------------------------------------------------------------
+    // First-Run Setup wizard actions
+    // -----------------------------------------------------------------------
+
+    pub fn open_setup_wizard(&mut self, cx: &mut Context<Self>) {
+        self.setup_draft = super::app::SetupDraft::from_settings(&self.snapshot.settings);
+        self.show_setup = true;
+        self.options_state = None;
+        self.console_open = false;
+        cx.notify();
+    }
+
+    pub fn set_setup_step(&mut self, step: SetupStep, cx: &mut Context<Self>) {
+        if step == SetupStep::Done && !self.setup_draft.saved {
+            self.commit_setup_and_advance(cx);
+            return;
+        }
+        self.setup_draft.step = step;
+        cx.notify();
+    }
+
+    pub fn step_setup(&mut self, delta: isize, cx: &mut Context<Self>) {
+        let cur = self.setup_draft.step;
+        if delta > 0 && cur == SetupStep::Verify && !self.setup_draft.saved {
+            self.commit_setup_and_advance(cx);
+            return;
+        }
+        let target = if delta < 0 { cur.prev() } else { cur.next() };
+        if target != cur {
+            self.setup_draft.step = target;
+            cx.notify();
+        }
+    }
+
+    pub fn clear_setup_game_folder(&mut self, cx: &mut Context<Self>) {
+        self.setup_draft.game_folder.clear();
+        self.setup_draft.saved = false;
+        if !self.setup_draft.ports_folder.trim().is_empty() {
+            let ws = std::path::Path::new(self.setup_draft.ports_folder.trim());
+            self.setup_draft.error = ports::validate_ports_workspace(ws, None).err();
+        } else {
+            self.setup_draft.error = None;
+        }
+        cx.notify();
+    }
+
+    pub fn pick_setup_game_folder(&mut self, cx: &mut Context<Self>) {
+        let rx = cx.prompt_for_paths(gpui::PathPromptOptions {
+            files: false,
+            directories: true,
+            multiple: false,
+            prompt: Some("Select Game Folder".into()),
+        });
+        cx.spawn(async move |this, cx| {
+            let folder = match rx.await {
+                Ok(Ok(Some(mut paths))) => paths.pop(),
+                Ok(Ok(None)) | Err(_) => return,
+                Ok(Err(err)) => {
+                    let _ = this.update(cx, |app, cx| {
+                        app.show_toast(format!("Folder picker failed: {err}"), false, cx);
+                    });
+                    return;
+                }
+            };
+            let Some(folder) = folder else {
+                return;
+            };
+            let path_str = folder.to_string_lossy().into_owned();
+            let _ = this.update(cx, |app, cx| {
+                app.setup_draft.game_folder = path_str;
+                app.setup_draft.saved = false;
+                if !app.setup_draft.ports_folder.trim().is_empty() {
+                    let ws = std::path::Path::new(app.setup_draft.ports_folder.trim());
+                    let g = std::path::Path::new(app.setup_draft.game_folder.trim());
+                    app.setup_draft.error = ports::validate_ports_workspace(ws, Some(g)).err();
+                } else {
+                    app.setup_draft.error = None;
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub fn pick_setup_ports_folder(&mut self, cx: &mut Context<Self>) {
+        let game = (!self.setup_draft.game_folder.trim().is_empty())
+            .then(|| std::path::PathBuf::from(self.setup_draft.game_folder.trim()));
+        let rx = cx.prompt_for_paths(gpui::PathPromptOptions {
+            files: false,
+            directories: true,
+            multiple: false,
+            prompt: Some("Select Ports Folder".into()),
+        });
+        cx.spawn(async move |this, cx| {
+            let folder = match rx.await {
+                Ok(Ok(Some(mut paths))) => paths.pop(),
+                Ok(Ok(None)) | Err(_) => return,
+                Ok(Err(err)) => {
+                    let _ = this.update(cx, |app, cx| {
+                        app.show_toast(format!("Folder picker failed: {err}"), false, cx);
+                    });
+                    return;
+                }
+            };
+            let Some(folder) = folder else {
+                return;
+            };
+            let check = ports::validate_ports_workspace(&folder, game.as_deref());
+            let path_str = folder.to_string_lossy().into_owned();
+            let _ = this.update(cx, |app, cx| match check {
+                Ok(()) => {
+                    app.setup_draft.ports_folder = path_str;
+                    app.setup_draft.saved = false;
+                    app.setup_draft.error = None;
+                    cx.notify();
+                }
+                Err(err) => {
+                    app.setup_draft.error = Some(err);
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    pub fn reset_setup_ports_folder(&mut self, cx: &mut Context<Self>) {
+        self.setup_draft.ports_folder.clear();
+        self.setup_draft.saved = false;
+        self.setup_draft.error = None;
+        cx.notify();
+    }
+
+    pub fn commit_setup_and_advance(&mut self, cx: &mut Context<Self>) {
+        let game_str = self.setup_draft.game_folder.trim().to_owned();
+        let ports_str = self.setup_draft.ports_folder.trim().to_owned();
+        let game_path = (!game_str.is_empty()).then(|| std::path::Path::new(game_str.as_str()));
+        if !ports_str.is_empty()
+            && let Err(err) =
+                ports::validate_ports_workspace(std::path::Path::new(&ports_str), game_path)
+        {
+            self.setup_draft.error = Some(err);
+            self.setup_draft.step = SetupStep::PortsFolder;
+            cx.notify();
+            return;
+        }
+        if !game_str.is_empty() {
+            self.save_setting_silent("gameFolder", json!(game_str));
+        } else {
+            self.save_setting_silent("gameFolder", Value::Null);
+        }
+        if ports_str.is_empty() {
+            self.save_setting_silent("workspaceRoot", Value::Null);
+        } else {
+            self.save_setting_silent("workspaceRoot", json!(ports_str));
+        }
+        self.save_setting_silent("initialSetupDone", json!(true));
+        self.reload_state(RefreshKind::All);
+        self.setup_draft.saved = true;
+        self.setup_draft.error = None;
+        self.setup_draft.step = SetupStep::Done;
+        cx.notify();
+    }
+
+    pub fn enter_launcher_after_setup(&mut self, target_tab: Tab, cx: &mut Context<Self>) {
+        self.show_setup = false;
+        self.select_tab(target_tab, cx);
+        self.show_toast("Setup complete", true, cx);
+    }
+
+    pub fn skip_setup(&mut self, cx: &mut Context<Self>) {
+        self.save_setting_silent("initialSetupDone", json!(true));
+        self.show_setup = false;
+        cx.notify();
     }
 
     pub fn check_deps(&mut self, cx: &mut Context<Self>) {
@@ -840,35 +1119,49 @@ impl OceanApp {
     }
 
     pub fn import_save_keys_file(&mut self, cx: &mut Context<Self>) {
-        let Some(path) = rfd::FileDialog::new()
-            .set_title("Select save-keys.json or gta6_save_tool.py")
-            .add_filter("Key file", &["json", "py"])
-            .pick_file()
-        else {
-            return;
-        };
-        let bytes = match std::fs::read(&path) {
-            Ok(b) => b,
-            Err(err) => {
-                self.show_toast(format!("Failed reading key file: {err}"), false, cx);
+        let local_root = self.snapshot.local_root.clone();
+        let rx = cx.prompt_for_paths(gpui::PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: Some("Import Keys".into()),
+        });
+        cx.spawn(async move |this, cx| {
+            let path = match rx.await {
+                Ok(Ok(Some(mut paths))) => paths.pop(),
+                Ok(Ok(None)) | Err(_) => return,
+                Ok(Err(err)) => {
+                    let _ = this.update(cx, |app, cx| {
+                        app.show_toast(format!("File picker failed: {err}"), false, cx);
+                    });
+                    return;
+                }
+            };
+            let Some(path) = path else {
                 return;
-            }
-        };
-        let keys = match save_editor::parse_keys_from_bytes(&bytes) {
-            Ok(k) => k,
-            Err(err) => {
-                self.show_toast(format!("Invalid key file: {err}"), false, cx);
-                return;
-            }
-        };
-        match save_editor::save_keys(&self.snapshot.local_root, &keys) {
-            Ok(()) => {
-                self.save_editor_keys_ok = true;
-                self.show_toast("Imported save keys into OceanLauncher config", true, cx);
-                self.reload_save_editor_async(cx);
-            }
-            Err(err) => self.show_toast(format!("Failed saving keys: {err}"), false, cx),
-        }
+            };
+            let res = cx
+                .background_executor()
+                .spawn(async move {
+                    let bytes =
+                        std::fs::read(&path).map_err(|err| format!("Failed reading key file: {err}"))?;
+                    let keys = save_editor::parse_keys_from_bytes(&bytes)
+                        .map_err(|err| format!("Invalid key file: {err}"))?;
+                    save_editor::save_keys(&local_root, &keys)
+                        .map_err(|err| format!("Failed saving keys: {err}"))?;
+                    Ok::<(), String>(())
+                })
+                .await;
+            let _ = this.update(cx, |app, cx| match res {
+                Ok(()) => {
+                    app.save_editor_keys_ok = true;
+                    app.show_toast("Imported save keys into OceanLauncher config", true, cx);
+                    app.reload_save_editor_async(cx);
+                }
+                Err(msg) => app.show_toast(msg, false, cx),
+            });
+        })
+        .detach();
     }
 
     pub fn commit_save_edits_async(&mut self, cx: &mut Context<Self>) {
@@ -973,30 +1266,58 @@ impl OceanApp {
             self.show_toast("Select an installed port first", false, cx);
             return;
         };
-        let Some(files) = rfd::FileDialog::new()
-            .set_title(format!("Import {} DLL(s)", kind.name()))
-            .add_filter("DLL files", &["dll"])
-            .pick_files()
-        else {
-            return;
-        };
-        match runtimes::import_runtime_dlls(
-            &self.snapshot.local_root,
-            &self.snapshot.settings,
-            &port.id,
-            kind,
-            &files,
-        ) {
-            Ok(copied) => {
-                self.refresh_runtimes();
-                self.show_toast(
-                    format!("Imported {} DLL(s) into {}", copied.len(), kind.folder_name()),
-                    true,
-                    cx,
-                );
+        let local_root = self.snapshot.local_root.clone();
+        let settings = self.snapshot.settings.clone();
+        let rx = cx.prompt_for_paths(gpui::PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: true,
+            prompt: Some("Import DLLs".into()),
+        });
+        cx.spawn(async move |this, cx| {
+            let files = match rx.await {
+                Ok(Ok(Some(paths))) => paths,
+                Ok(Ok(None)) | Err(_) => return,
+                Ok(Err(err)) => {
+                    let _ = this.update(cx, |app, cx| {
+                        app.show_toast(format!("File picker failed: {err}"), false, cx);
+                    });
+                    return;
+                }
+            };
+            let dlls: Vec<std::path::PathBuf> = files
+                .into_iter()
+                .filter(|p| {
+                    p.extension()
+                        .and_then(|e| e.to_str())
+                        .is_some_and(|e| e.eq_ignore_ascii_case("dll"))
+                })
+                .collect();
+            if dlls.is_empty() {
+                let _ = this.update(cx, |app, cx| {
+                    app.show_toast("Select one or more .dll files", false, cx);
+                });
+                return;
             }
-            Err(err) => self.show_toast(format!("Import failed: {err}"), false, cx),
-        }
+            let res = cx
+                .background_executor()
+                .spawn(async move {
+                    runtimes::import_runtime_dlls(&local_root, &settings, &port.id, kind, &dlls)
+                })
+                .await;
+            let _ = this.update(cx, |app, cx| match res {
+                Ok(copied) => {
+                    app.refresh_runtimes();
+                    app.show_toast(
+                        format!("Imported {} DLL(s) into {}", copied.len(), kind.folder_name()),
+                        true,
+                        cx,
+                    );
+                }
+                Err(err) => app.show_toast(format!("Import failed: {err}"), false, cx),
+            });
+        })
+        .detach();
     }
 
     pub fn open_runtime_folder(&mut self, kind: runtimes::RuntimeKind, cx: &mut Context<Self>) {
@@ -1237,7 +1558,7 @@ impl OceanApp {
 
         if queue.is_empty() {
             if notify_toast {
-                self.show_toast("All 6 HD wallpapers are already installed", true, cx);
+                self.show_toast("All backgrounds are already cached", true, cx);
             }
             return;
         }
@@ -1247,11 +1568,11 @@ impl OceanApp {
         self.wallpapers_fetching = true;
         self.active_task = Some((
             "wallpapers".to_owned(),
-            format!("Downloading GTA VI wallpapers (0/{total})..."),
+            format!("Downloading backgrounds (0/{total})..."),
             Some(0.0),
         ));
         if notify_toast {
-            self.show_toast(format!("Downloading {total} HD wallpaper(s)..."), true, cx);
+            self.show_toast(format!("Downloading {total} background(s)..."), true, cx);
         } else {
             cx.notify();
         }
@@ -1310,7 +1631,7 @@ impl OceanApp {
                         }
                         app.active_task = Some((
                             "wallpapers".to_owned(),
-                            format!("Downloading GTA VI wallpapers ({done}/{total})..."),
+                            format!("Downloading backgrounds ({done}/{total})..."),
                             Some(pct),
                         ));
                         cx.notify();
@@ -1327,7 +1648,7 @@ impl OceanApp {
                 if ok_count > 0 {
                     if notify_toast || first_err.is_none() {
                         app.show_toast(
-                            format!("Downloaded {ok_count}/{total} HD GTA VI wallpapers"),
+                            format!("Downloaded {ok_count}/{total} backgrounds"),
                             first_err.is_none(),
                             cx,
                         );
@@ -1379,11 +1700,88 @@ impl OceanApp {
                     app.gallery_idx = 0;
                 } else {
                     app.gallery_idx = app.gallery_idx.min(app.gallery_photos.len() - 1);
-                    app.ensure_gallery_photo_decoded(app.gallery_idx, cx);
-                    if app.gallery_idx + 1 < app.gallery_photos.len() {
-                        app.ensure_gallery_photo_decoded(app.gallery_idx + 1, cx);
-                    }
+                    app.decode_gallery_batch_async(cx);
                 }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub fn decode_gallery_batch_async(&mut self, cx: &mut Context<Self>) {
+        let total = self.gallery_photos.len();
+        if total == 0 {
+            return;
+        }
+        let mut queue: Vec<gallery::GalleryPhoto> = Vec::new();
+        let push_if_needed = |idx: usize,
+                                  photos: &[gallery::GalleryPhoto],
+                                  decoded: &std::collections::HashMap<
+            String,
+            std::sync::Arc<gpui::RenderImage>,
+        >,
+                                  decoding: &mut std::collections::HashSet<String>,
+                                  out: &mut Vec<gallery::GalleryPhoto>| {
+            if let Some(photo) = photos.get(idx)
+                && !decoded.contains_key(&photo.id)
+                && decoding.insert(photo.id.clone())
+            {
+                out.push(photo.clone());
+            }
+        };
+
+        push_if_needed(
+            self.gallery_idx,
+            &self.gallery_photos,
+            &self.gallery_decoded,
+            &mut self.gallery_decoding,
+            &mut queue,
+        );
+        for idx in 0..total.min(60) {
+            push_if_needed(
+                idx,
+                &self.gallery_photos,
+                &self.gallery_decoded,
+                &mut self.gallery_decoding,
+                &mut queue,
+            );
+        }
+        if queue.is_empty() {
+            return;
+        }
+
+        cx.spawn(async move |this, cx| {
+            let mut decoded_since_notify = 0usize;
+            for photo in queue {
+                let id = photo.id.clone();
+                let rendered = cx
+                    .background_executor()
+                    .spawn(async move { decode_gallery_preview(&photo) })
+                    .await;
+                decoded_since_notify += 1;
+                let should_notify = decoded_since_notify >= 3;
+                if should_notify {
+                    decoded_since_notify = 0;
+                }
+                let ok = this
+                    .update(cx, |app, cx| {
+                        app.gallery_decoding.remove(&id);
+                        if let Some(img) = rendered {
+                            if app.gallery_decoded.len() >= 80 {
+                                app.gallery_decoded.clear();
+                            }
+                            app.gallery_decoded.insert(id, img);
+                        }
+                        if should_notify {
+                            cx.notify();
+                        }
+                    })
+                    .is_ok();
+                if !ok {
+                    return;
+                }
+            }
+            let _ = this.update(cx, |_app, cx| {
                 cx.notify();
             });
         })
@@ -1404,21 +1802,12 @@ impl OceanApp {
         cx.spawn(async move |this, cx| {
             let decoded = cx
                 .background_executor()
-                .spawn(async move {
-                    let bytes = gallery::extract_image_bytes(&photo).ok()?;
-                    let mut buf = image::load_from_memory(&bytes).ok()?.to_rgba8();
-                    for px in buf.as_mut().chunks_exact_mut(4) {
-                        px.swap(0, 2);
-                    }
-                    Some(std::sync::Arc::new(gpui::RenderImage::new([
-                        image::Frame::new(buf),
-                    ])))
-                })
+                .spawn(async move { decode_gallery_preview(&photo) })
                 .await;
             let _ = this.update(cx, |app, cx| {
                 app.gallery_decoding.remove(&id);
                 if let Some(img) = decoded {
-                    if app.gallery_decoded.len() >= 24 {
+                    if app.gallery_decoded.len() >= 80 {
                         app.gallery_decoded.clear();
                     }
                     app.gallery_decoded.insert(id, img);
@@ -1435,25 +1824,77 @@ impl OceanApp {
             return;
         };
         let suggested = gallery::suggested_filename(&photo);
-        let ext = photo.extension();
-        let Some(dest) = rfd::FileDialog::new()
-            .set_title("Export GTA VI photo")
-            .set_file_name(&suggested)
-            .add_filter("Image", &[ext])
-            .save_file()
-        else {
+        let dir = default_pictures_dir();
+        let rx = cx.prompt_for_new_path(&dir, Some(&suggested));
+        cx.spawn(async move |this, cx| {
+            let dest = match rx.await {
+                Ok(Ok(Some(mut path))) => {
+                    if path.extension().is_none() {
+                        path.set_extension("png");
+                    }
+                    path
+                }
+                Ok(Ok(None)) | Err(_) => return,
+                Ok(Err(err)) => {
+                    let _ = this.update(cx, |app, cx| {
+                        app.show_toast(format!("Save dialog failed: {err}"), false, cx);
+                    });
+                    return;
+                }
+            };
+            let res = cx
+                .background_executor()
+                .spawn(async move { gallery::export_photo(&photo, &dest) })
+                .await;
+            let _ = this.update(cx, |app, cx| match res {
+                Ok(path) => {
+                    let name = path
+                        .file_name()
+                        .and_then(|n| n.to_str())
+                        .unwrap_or("photo");
+                    app.show_toast(format!("Exported {name}"), true, cx);
+                }
+                Err(err) => app.show_toast(format!("Export failed: {err}"), false, cx),
+            });
+        })
+        .detach();
+    }
+
+    pub fn export_selected_photo_raw(&mut self, cx: &mut Context<Self>) {
+        let Some(photo) = self.gallery_photos.get(self.gallery_idx).cloned() else {
+            self.show_toast("No photo selected", false, cx);
             return;
         };
-        match gallery::export_photo(&photo, &dest) {
-            Ok(path) => {
-                let name = path
-                    .file_name()
-                    .and_then(|n| n.to_str())
-                    .unwrap_or("photo");
-                self.show_toast(format!("Exported {name}"), true, cx);
-            }
-            Err(err) => self.show_toast(format!("Export failed: {err}"), false, cx),
-        }
+        let suggested = gallery::suggested_raw_filename(&photo);
+        let dir = default_pictures_dir();
+        let rx = cx.prompt_for_new_path(&dir, Some(&suggested));
+        cx.spawn(async move |this, cx| {
+            let dest = match rx.await {
+                Ok(Ok(Some(path))) => path,
+                Ok(Ok(None)) | Err(_) => return,
+                Ok(Err(err)) => {
+                    let _ = this.update(cx, |app, cx| {
+                        app.show_toast(format!("Save dialog failed: {err}"), false, cx);
+                    });
+                    return;
+                }
+            };
+            let res = cx
+                .background_executor()
+                .spawn(async move { gallery::export_photo_raw(&photo, &dest) })
+                .await;
+            let _ = this.update(cx, |app, cx| match res {
+                Ok(path) => {
+                    let name = path
+                        .file_name()
+                        .and_then(|n| n.to_str())
+                        .unwrap_or("photo");
+                    app.show_toast(format!("Exported original {name}"), true, cx);
+                }
+                Err(err) => app.show_toast(format!("Export failed: {err}"), false, cx),
+            });
+        })
+        .detach();
     }
 
     pub fn export_all_gallery_photos(&mut self, cx: &mut Context<Self>) {
@@ -1461,15 +1902,30 @@ impl OceanApp {
             self.show_toast("No photos to export", false, cx);
             return;
         }
-        let Some(dest_dir) = rfd::FileDialog::new()
-            .set_title("Choose folder to export all GTA VI photos")
-            .pick_folder()
-        else {
-            return;
-        };
         let photos = self.gallery_photos.clone();
-        self.show_toast(format!("Exporting {} photo(s)...", photos.len()), true, cx);
+        let rx = cx.prompt_for_paths(gpui::PathPromptOptions {
+            files: false,
+            directories: true,
+            multiple: false,
+            prompt: Some("Export Here".into()),
+        });
         cx.spawn(async move |this, cx| {
+            let dest_dir = match rx.await {
+                Ok(Ok(Some(mut paths))) => paths.pop(),
+                Ok(Ok(None)) | Err(_) => return,
+                Ok(Err(err)) => {
+                    let _ = this.update(cx, |app, cx| {
+                        app.show_toast(format!("Folder picker failed: {err}"), false, cx);
+                    });
+                    return;
+                }
+            };
+            let Some(dest_dir) = dest_dir else {
+                return;
+            };
+            let _ = this.update(cx, |app, cx| {
+                app.show_toast(format!("Exporting {} photo(s)...", photos.len()), true, cx);
+            });
             let dir_copy = dest_dir.clone();
             let res = cx
                 .background_executor()

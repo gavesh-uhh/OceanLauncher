@@ -1580,7 +1580,7 @@ fn port_installed(workspace: &Path, id: &str) -> bool {
     state_installed(&value)
 }
 
-fn installed_port_ids(workspace: &Path) -> Vec<String> {
+pub fn installed_port_ids(workspace: &Path) -> Vec<String> {
     let Ok(entries) = fs::read_dir(workspace) else {
         return Vec::new();
     };
@@ -1702,6 +1702,108 @@ pub fn parse_gpu(raw: &str) -> Vec<String> {
         }
     }
     out
+}
+
+/// Normalizes a path lexically (resolving `.`/`..` and case-folding on Windows) for containment checks.
+fn normalize_for_check(path: &Path) -> (PathBuf, PathBuf) {
+    use std::path::Component;
+    let mut root = PathBuf::new();
+    let mut out = PathBuf::new();
+    for comp in path.components() {
+        match comp {
+            Component::Prefix(p) => {
+                let s = if cfg!(windows) {
+                    p.as_os_str().to_string_lossy().to_ascii_lowercase()
+                } else {
+                    p.as_os_str().to_string_lossy().into_owned()
+                };
+                root.push(&s);
+                out.push(&s);
+            }
+            Component::RootDir => {
+                root.push(comp.as_os_str());
+                out.push(comp.as_os_str());
+            }
+            Component::CurDir => {}
+            Component::ParentDir => {
+                if out != root {
+                    out.pop();
+                }
+            }
+            Component::Normal(part) => {
+                if cfg!(windows) {
+                    out.push(part.to_string_lossy().to_ascii_lowercase());
+                } else {
+                    out.push(part);
+                }
+            }
+        }
+    }
+    if root.as_os_str().is_empty() {
+        root = PathBuf::from(if cfg!(windows) { "\\" } else { "/" });
+    }
+    (out, root)
+}
+
+/// Validates a user-selected ports workspace against the optional game folder and drive root.
+pub fn validate_ports_workspace(
+    workspace: &Path,
+    game_folder: Option<&Path>,
+) -> Result<(), String> {
+    if workspace.as_os_str().is_empty() {
+        return Err("Pick a folder for ports.".to_owned());
+    }
+    let (norm_ws, volume_root) = normalize_for_check(workspace);
+    let norm_game = game_folder
+        .filter(|g| !g.as_os_str().is_empty())
+        .map(|g| normalize_for_check(g).0);
+    ocean_core::paths::validate_workspace(&norm_ws, norm_game.as_deref(), &volume_root)
+        .map_err(|e| e.to_string())
+}
+
+/// Quick check for whether `folder` appears to hold a GTA VI game executable (top level or 1 deep).
+pub fn folder_has_game_exe(folder: &Path) -> bool {
+    if !folder.is_dir() {
+        return false;
+    }
+    let is_game_exe = |path: &Path| {
+        if !path.is_file() {
+            return false;
+        }
+        let name = path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("")
+            .to_ascii_lowercase();
+        if name == "game_scarlett_master.exe" {
+            return true;
+        }
+        if name.ends_with(".exe") {
+            return fs::metadata(path)
+                .map(|m| m.len() >= 10 * 1024 * 1024)
+                .unwrap_or(false);
+        }
+        false
+    };
+
+    if let Ok(entries) = fs::read_dir(folder) {
+        for entry in entries.flatten() {
+            let p = entry.path();
+            if is_game_exe(&p) {
+                return true;
+            }
+            if p.is_dir()
+                && let Ok(sub) = fs::read_dir(&p)
+            {
+                for sub_entry in sub.flatten() {
+                    if is_game_exe(&sub_entry.path()) {
+                        return true;
+                    }
+                }
+            }
+        }
+    }
+    false
 }
 
 #[cfg(test)]
@@ -2050,5 +2152,41 @@ mod tests {
         let settings = Settings::parse(r#"{"gameFolder":"J:\\GTAVI\\game"}"#).unwrap();
         let path = workspace_path(Path::new(r"C:\local"), &settings);
         assert_eq!(path, PathBuf::from(r"J:\OceanLauncher\ports"));
+    }
+
+    #[test]
+    fn validates_ports_workspace_safely() {
+        #[cfg(target_os = "windows")]
+        {
+            assert!(validate_ports_workspace(Path::new(r"D:\"), None).is_err());
+            assert!(
+                validate_ports_workspace(
+                    Path::new(r"d:\games\gta6"),
+                    Some(Path::new(r"D:\Games\GTA6")),
+                )
+                .is_err()
+            );
+            assert!(
+                validate_ports_workspace(
+                    Path::new(r"D:\Games"),
+                    Some(Path::new(r"D:\Games\GTA6")),
+                )
+                .is_err()
+            );
+            assert!(
+                validate_ports_workspace(
+                    Path::new(r"D:\OceanPorts"),
+                    Some(Path::new(r"D:\Games\GTA6")),
+                )
+                .is_ok()
+            );
+        }
+        #[cfg(not(target_os = "windows"))]
+        {
+            assert!(validate_ports_workspace(Path::new("/"), None).is_err());
+            assert!(validate_ports_workspace(Path::new("/games"), Some(Path::new("/games"))).is_err());
+            assert!(validate_ports_workspace(Path::new("/games"), Some(Path::new("/games/vi"))).is_err());
+            assert!(validate_ports_workspace(Path::new("/ports"), Some(Path::new("/games/vi"))).is_ok());
+        }
     }
 }

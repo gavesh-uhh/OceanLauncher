@@ -24,7 +24,37 @@ use super::state::{
     SearchFocus, SettingsSection, Tab, Toast,
 };
 use super::theme::{self, colors};
-use super::{console, options, pages, widgets};
+use super::{console, options, pages, setup, widgets};
+
+#[derive(Debug, Clone, Default)]
+pub struct SetupDraft {
+    pub step: setup::SetupStep,
+    pub saved: bool,
+    pub game_folder: String,
+    pub ports_folder: String,
+    pub error: Option<String>,
+    pub rig_summary: String,
+}
+
+impl SetupDraft {
+    pub fn from_settings(settings: &ocean_core::settings::Settings) -> Self {
+        let rig = ocean_services::score::detect_rig(settings.string("gpuAdapter"));
+        let gpu = if rig.gpu_name.trim().is_empty() {
+            "Unknown GPU".to_owned()
+        } else {
+            rig.gpu_name
+        };
+        let rig_summary = format!("{gpu}  ·  {} GB VRAM  ·  {} GB RAM", rig.vram_gb, rig.ram_gb);
+        Self {
+            step: setup::SetupStep::Welcome,
+            saved: false,
+            game_folder: settings.game_folder().unwrap_or("").to_owned(),
+            ports_folder: settings.workspace_root().unwrap_or("").to_owned(),
+            error: None,
+            rig_summary,
+        }
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum IntroPhase {
@@ -129,6 +159,8 @@ pub struct OceanApp {
     pub search_focus: Option<SearchFocus>,
 
     pub console_open: bool,
+    pub show_setup: bool,
+    pub setup_draft: SetupDraft,
     pub options_state: Option<OptionsState>,
     pub confirm: Option<ConfirmDialog>,
     pub toast: Option<Toast>,
@@ -173,6 +205,14 @@ pub struct OceanApp {
 
 impl OceanApp {
     pub fn new(snapshot: StartupSnapshot, cx: &mut Context<Self>) -> Self {
+        Self::new_with_options(snapshot, false, cx)
+    }
+
+    pub fn new_with_options(
+        snapshot: StartupSnapshot,
+        force_setup: bool,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let (tx, rx) = channel();
         let ports = ocean_services::ports::PortsSnapshot::load(
             &snapshot.local_root,
@@ -258,7 +298,12 @@ impl OceanApp {
             })
             .unwrap_or_default();
 
-        let intro_phase = if snapshot.settings.reduce_motion() {
+        let show_setup = force_setup
+            || (snapshot.settings.game_folder().is_none()
+                && !snapshot.settings.boolean("initialSetupDone", false));
+        let setup_draft = SetupDraft::from_settings(&snapshot.settings);
+
+        let intro_phase = if snapshot.settings.reduce_motion() || force_setup {
             IntroPhase::Done
         } else {
             IntroPhase::Reveal
@@ -310,6 +355,8 @@ impl OceanApp {
             save_name_input: String::new(),
             search_focus: None,
             console_open: false,
+            show_setup,
+            setup_draft,
             options_state: None,
             confirm: None,
             toast: None,
@@ -461,6 +508,35 @@ impl OceanApp {
         }
         let key = ev.keystroke.key.as_str();
         let mods = &ev.keystroke.modifiers;
+
+        if self.show_setup {
+            match key {
+                "escape" => {
+                    if self.setup_draft.step == setup::SetupStep::Done {
+                        self.enter_launcher_after_setup(Tab::Play, cx);
+                    } else {
+                        self.skip_setup(cx);
+                    }
+                }
+                "q" | "left" => self.step_setup(-1, cx),
+                "e" | "right" => self.step_setup(1, cx),
+                "enter" => match self.setup_draft.step {
+                    setup::SetupStep::Welcome => {
+                        self.set_setup_step(setup::SetupStep::GameFolder, cx)
+                    }
+                    setup::SetupStep::GameFolder => {
+                        self.set_setup_step(setup::SetupStep::PortsFolder, cx)
+                    }
+                    setup::SetupStep::PortsFolder => {
+                        self.set_setup_step(setup::SetupStep::Verify, cx)
+                    }
+                    setup::SetupStep::Verify => self.commit_setup_and_advance(cx),
+                    setup::SetupStep::Done => self.enter_launcher_after_setup(Tab::Play, cx),
+                },
+                _ => {}
+            }
+            return;
+        }
 
         if key == "escape" {
             if self.confirm.is_some() {
@@ -700,7 +776,9 @@ impl OceanApp {
 
     fn render_top_nav(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let is_max = window.is_maximized();
-        let title = if self.options_state.is_some() {
+        let title = if self.show_setup {
+            "INITIAL SETUP"
+        } else if self.options_state.is_some() {
             "OPTIONS"
         } else if self.console_open {
             "CONSOLE"
@@ -842,7 +920,44 @@ impl OceanApp {
                                     .text_color(rgb(colors::INK_WHITE))
                                     .child(title),
                             )
-                            .child(
+                            .child(if self.show_setup {
+                                let setup_tabs = setup::SetupStep::ALL.into_iter().map(|step| {
+                                    let active = self.setup_draft.step == step;
+                                    widgets::gta_tab(
+                                        format!("setup-tab-{}", step.id()),
+                                        step.label(),
+                                        active,
+                                    )
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.set_setup_step(step, cx);
+                                    }))
+                                });
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(4.0))
+                                    .child(
+                                        div()
+                                            .id("setup-nav-prev")
+                                            .cursor_pointer()
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                this.step_setup(-1, cx);
+                                            }))
+                                            .child(widgets::gta_keycap("Q")),
+                                    )
+                                    .child(div().w(px(4.0)))
+                                    .child(div().flex().items_center().gap(px(2.0)).children(setup_tabs))
+                                    .child(div().w(px(4.0)))
+                                    .child(
+                                        div()
+                                            .id("setup-nav-next")
+                                            .cursor_pointer()
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                this.step_setup(1, cx);
+                                            }))
+                                            .child(widgets::gta_keycap("E")),
+                                    )
+                            } else {
                                 div()
                                     .flex()
                                     .items_center()
@@ -867,8 +982,8 @@ impl OceanApp {
                                                 this.select_tab(this.active_tab.next(), cx);
                                             }))
                                             .child(widgets::gta_keycap("E")),
-                                    ),
-                            ),
+                                    )
+                            }),
                     )
                     .child(
                         div()
@@ -1096,7 +1211,36 @@ impl OceanApp {
         // Right: contextual GTA VI button prompts
         let mut prompts = div().flex().items_center().gap(px(20.0));
 
-        if self.options_state.is_some() {
+        if self.show_setup {
+            prompts = prompts
+                .child(widgets::gta_prompt("pr-setup-prev", "PREV", "Q").on_click(cx.listener(
+                    |this, _, _, cx| {
+                        this.step_setup(-1, cx);
+                    },
+                )))
+                .child(widgets::gta_prompt("pr-setup-next", "NEXT", "E").on_click(cx.listener(
+                    |this, _, _, cx| {
+                        this.step_setup(1, cx);
+                    },
+                )));
+            if self.setup_draft.step == setup::SetupStep::Done {
+                prompts = prompts.child(
+                    widgets::gta_prompt("pr-enter-setup", "ENTER", "ENTER").on_click(cx.listener(
+                        |this, _, _, cx| {
+                            this.enter_launcher_after_setup(Tab::Play, cx);
+                        },
+                    )),
+                );
+            } else {
+                prompts = prompts.child(
+                    widgets::gta_prompt("pr-skip-setup", "SKIP", "ESC").on_click(cx.listener(
+                        |this, _, _, cx| {
+                            this.skip_setup(cx);
+                        },
+                    )),
+                );
+            }
+        } else if self.options_state.is_some() {
             prompts = prompts
                 .child(widgets::gta_prompt("pr-save", "SAVE", "S").on_click(cx.listener(
                     |this, _, _, cx| {
@@ -1440,8 +1584,10 @@ impl Render for OceanApp {
         }
 
         let reduce_motion = self.snapshot.settings.reduce_motion();
-        let is_blurred =
-            self.active_tab != Tab::Play || self.options_state.is_some() || self.console_open;
+        let is_blurred = self.show_setup
+            || self.active_tab != Tab::Play
+            || self.options_state.is_some()
+            || self.console_open;
         if self.last_tab != self.active_tab {
             self.last_tab = self.active_tab;
             self.page_seq = self.page_seq.wrapping_add(1);
@@ -1536,7 +1682,9 @@ impl Render for OceanApp {
         }
 
         // Foreground UI stack
-        let content: AnyElement = if let Some(opt) = &self.options_state {
+        let content: AnyElement = if self.show_setup {
+            setup::render(self, cx)
+        } else if let Some(opt) = &self.options_state {
             options::render(self, opt, cx)
         } else if self.console_open {
             console::render(self, cx)
@@ -1559,8 +1707,10 @@ impl Render for OceanApp {
                 .child(content)
                 .with_animation(
                     SharedString::from(format!(
-                        "view-{}-{}-{}-{}",
+                        "view-{}-{}-{}-{}-{}-{}",
                         self.active_tab.id(),
+                        self.show_setup as u8,
+                        self.setup_draft.step as u8,
                         self.options_state.is_some() as u8,
                         self.console_open as u8,
                         self.page_seq

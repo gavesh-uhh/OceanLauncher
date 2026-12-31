@@ -4,6 +4,7 @@ pub mod assets;
 pub mod console;
 pub mod options;
 pub mod pages;
+pub mod setup;
 pub mod state;
 pub mod theme;
 pub mod widgets;
@@ -15,6 +16,10 @@ use gpui::{App, AppContext, Bounds, QuitMode, TaskExt, TitlebarOptions, WindowBo
 use ocean_services::startup::load_startup;
 
 pub fn run() {
+    run_with_options(false);
+}
+
+pub fn run_with_options(force_setup: bool) {
     let local_root = ocean_platform::app_local_root();
     let exe_dir = env::current_exe()
         .ok()
@@ -63,7 +68,7 @@ pub fn run() {
                     }),
                     ..Default::default()
                 },
-                move |_, cx| cx.new(|cx| app::OceanApp::new(snapshot, cx)),
+                move |_, cx| cx.new(|cx| app::OceanApp::new_with_options(snapshot, force_setup, cx)),
             )
             .detach_and_log_err(cx);
             cx.activate(true);

@@ -321,9 +321,82 @@ pub fn extract_image_bytes(photo: &GalleryPhoto) -> Result<Vec<u8>, String> {
     }
 }
 
-/// Builds a clean standalone filename for exporting or sharing `photo`.
+/// Returns the target export dimensions (2x upscale for phone photos / sub-1600px captures).
+pub fn enhanced_dimensions(photo: &GalleryPhoto) -> (u32, u32) {
+    if photo.width == 0 || photo.height == 0 {
+        return (photo.width, photo.height);
+    }
+    if photo.source_kind == PhotoSourceKind::PhoneCamera || photo.width < 1600 {
+        let mut out_w = photo.width.saturating_mul(2);
+        let mut out_h = photo.height.saturating_mul(2);
+        if out_w > 2560 {
+            out_h = ((u64::from(out_h) * 2560) / u64::from(out_w.max(1))).max(1) as u32;
+            out_w = 2560;
+        }
+        (out_w, out_h)
+    } else {
+        (photo.width, photo.height)
+    }
+}
+
+/// Decodes and enhances a photo (2x Lanczos3 upscale + thresholded unsharp mask for phone shots).
+pub fn render_enhanced_image(photo: &GalleryPhoto) -> Result<image::RgbImage, String> {
+    let raw = extract_image_bytes(photo)?;
+    let rgb = image::load_from_memory(&raw)
+        .map_err(|e| format!("Failed decoding photo: {e}"))?
+        .to_rgb8();
+
+    if photo.source_kind == PhotoSourceKind::PhoneCamera || rgb.width() < 1600 {
+        let mut out_w = rgb.width().saturating_mul(2);
+        let mut out_h = rgb.height().saturating_mul(2);
+        if out_w > 2560 {
+            out_h = ((u64::from(out_h) * 2560) / u64::from(out_w.max(1))).max(1) as u32;
+            out_w = 2560;
+        }
+        let upscaled =
+            image::imageops::resize(&rgb, out_w, out_h, image::imageops::FilterType::Lanczos3);
+        Ok(image::imageops::unsharpen(&upscaled, 1.05, 5))
+    } else {
+        Ok(rgb)
+    }
+}
+
+/// Encodes enhanced photo bytes as lossless PNG (`as_png = true`) or Q96 JPEG (`as_png = false`).
+pub fn extract_enhanced_bytes(photo: &GalleryPhoto, as_png: bool) -> Result<Vec<u8>, String> {
+    if photo.source_kind == PhotoSourceKind::Screenshot
+        && photo.width >= 1600
+        && ((as_png && photo.extension() == "png") || (!as_png && photo.extension() == "jpg"))
+    {
+        return extract_image_bytes(photo);
+    }
+
+    let enhanced = render_enhanced_image(photo)?;
+    let mut out = Vec::new();
+    if as_png {
+        use image::ImageEncoder;
+        image::codecs::png::PngEncoder::new(std::io::Cursor::new(&mut out))
+            .write_image(
+                enhanced.as_raw(),
+                enhanced.width(),
+                enhanced.height(),
+                image::ColorType::Rgb8.into(),
+            )
+            .map_err(|e| format!("PNG encode failed: {e}"))?;
+    } else {
+        image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, 96)
+            .encode(
+                enhanced.as_raw(),
+                enhanced.width(),
+                enhanced.height(),
+                image::ColorType::Rgb8.into(),
+            )
+            .map_err(|e| format!("JPEG encode failed: {e}"))?;
+    }
+    Ok(out)
+}
+
+/// Builds a clean lossless filename for exporting or sharing `photo`.
 pub fn suggested_filename(photo: &GalleryPhoto) -> String {
-    let ext = photo.extension();
     match photo.source_kind {
         PhotoSourceKind::PhoneCamera => {
             let raw_uid = photo.id.strip_prefix("phone:").unwrap_or(&photo.id);
@@ -332,18 +405,51 @@ pub fn suggested_filename(photo: &GalleryPhoto) -> String {
                 .filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
                 .collect();
             let tag = if safe.is_empty() { "photo" } else { &safe };
-            format!("GTAVI_Photo_{tag}.{ext}")
+            format!("GTAVI_Photo_{tag}.png")
         }
         PhotoSourceKind::Screenshot => photo
             .path
             .file_name()
             .and_then(|n| n.to_str())
             .map(str::to_owned)
-            .unwrap_or_else(|| format!("GTAVI_Screenshot.{ext}")),
+            .unwrap_or_else(|| format!("GTAVI_Screenshot.{}", photo.extension())),
     }
 }
 
+/// Builds the filename for exporting the untouched original container bytes.
+pub fn suggested_raw_filename(photo: &GalleryPhoto) -> String {
+    match photo.source_kind {
+        PhotoSourceKind::PhoneCamera => {
+            let raw_uid = photo.id.strip_prefix("phone:").unwrap_or(&photo.id);
+            let safe: String = raw_uid
+                .chars()
+                .filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
+                .collect();
+            let tag = if safe.is_empty() { "photo" } else { &safe };
+            format!("GTAVI_Photo_{tag}_raw.jpg")
+        }
+        PhotoSourceKind::Screenshot => photo
+            .path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .map(str::to_owned)
+            .unwrap_or_else(|| format!("GTAVI_Screenshot.{}", photo.extension())),
+    }
+}
+
+/// Exports the enhanced photo: lossless PNG by default, or Q96 JPEG when `.jpg`/`.jpeg` is chosen.
 pub fn export_photo(photo: &GalleryPhoto, dest_path: &Path) -> Result<PathBuf, String> {
+    let as_png = !dest_path
+        .extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| e.eq_ignore_ascii_case("jpg") || e.eq_ignore_ascii_case("jpeg"));
+    let bytes = extract_enhanced_bytes(photo, as_png)?;
+    store::atomic_write(dest_path, &bytes).map_err(|e| e.to_string())?;
+    Ok(dest_path.to_path_buf())
+}
+
+/// Exports the untouched original JPEG/PNG bytes directly from the game container or file.
+pub fn export_photo_raw(photo: &GalleryPhoto, dest_path: &Path) -> Result<PathBuf, String> {
     let bytes = extract_image_bytes(photo)?;
     store::atomic_write(dest_path, &bytes).map_err(|e| e.to_string())?;
     Ok(dest_path.to_path_buf())
@@ -515,7 +621,9 @@ mod tests {
         assert_eq!(phone.title, "Beach Sunset");
         assert_eq!((phone.width, phone.height), (240, 134));
         assert_eq!(phone.game_time_text.as_deref(), Some("18:30 in-game"));
-        assert_eq!(suggested_filename(phone), "GTAVI_Photo_1104669214.jpg");
+        assert_eq!(suggested_filename(phone), "GTAVI_Photo_1104669214.png");
+        assert_eq!(suggested_raw_filename(phone), "GTAVI_Photo_1104669214_raw.jpg");
+        assert_eq!(enhanced_dimensions(phone), (480, 268));
 
         let jpg_bytes = extract_image_bytes(phone).unwrap();
         assert!(jpg_bytes.starts_with(&[0xFF, 0xD8, 0xFF]));
@@ -523,11 +631,24 @@ mod tests {
         let decoded = image::load_from_memory(&jpg_bytes).unwrap();
         assert_eq!((decoded.width(), decoded.height()), (240, 134));
 
+        // Enhanced PNG export (2x Lanczos3 + unsharp)
         let export_dir = root.join("exported");
         let n = export_all_photos(&photos, &export_dir).unwrap();
         assert_eq!(n, 2);
-        assert!(export_dir.join("GTAVI_Photo_1104669214.jpg").is_file());
+        let enhanced_png = image::open(export_dir.join("GTAVI_Photo_1104669214.png")).unwrap();
+        assert_eq!((enhanced_png.width(), enhanced_png.height()), (480, 268));
         assert!(export_dir.join("photo-test.png").is_file());
+
+        // Enhanced Q96 JPEG export
+        let enhanced_jpg_path = export_dir.join("phone_hq.jpg");
+        export_photo(phone, &enhanced_jpg_path).unwrap();
+        let enhanced_jpg = image::open(&enhanced_jpg_path).unwrap();
+        assert_eq!((enhanced_jpg.width(), enhanced_jpg.height()), (480, 268));
+
+        // Raw untouched export preserves original JPEG bytes
+        let raw_path = export_dir.join(suggested_raw_filename(phone));
+        export_photo_raw(phone, &raw_path).unwrap();
+        assert_eq!(fs::read(&raw_path).unwrap(), jpg_bytes);
 
         let _ = fs::remove_dir_all(root);
     }

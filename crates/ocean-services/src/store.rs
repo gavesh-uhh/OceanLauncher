@@ -115,13 +115,20 @@ pub fn settings_path(local_root: &Path) -> PathBuf {
     local_root.join("settings.json")
 }
 
-/// Reads settings, falling back to the `.bak` copy like the WPF client.
+/// Reads settings, falling back to `.bak` only when `settings.json` exists and is corrupt/unreadable.
+/// A missing `settings.json` intentionally returns empty settings so deleting it resets first-run setup.
 pub fn load_settings(local_root: &Path) -> Settings {
     let path = settings_path(local_root);
-    if let Ok(raw) = fs::read_to_string(&path)
-        && let Ok(settings) = Settings::parse(&raw)
-    {
-        return settings;
+    match fs::read_to_string(&path) {
+        Ok(raw) => {
+            if let Ok(settings) = Settings::parse(&raw) {
+                return settings;
+            }
+        }
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+            return Settings::empty();
+        }
+        Err(_) => {}
     }
     let backup = local_root.join("settings.json.bak");
     fs::read_to_string(&backup)
@@ -520,5 +527,27 @@ mod tests {
         let temp = std::env::var("TEMP").unwrap_or_default();
         assert!(expand_env("%TEMP%/x").starts_with(&temp.replace('/', "\\")) || temp.is_empty());
         assert_eq!(expand_env("%VL_NO_SUCH_VAR%/x"), "%VL_NO_SUCH_VAR%/x");
+    }
+
+    #[test]
+    fn load_settings_does_not_resurrect_backup_when_missing() {
+        let dir = std::env::temp_dir().join(format!(
+            "ocean_store_bak_test_{}_{}",
+            std::process::id(),
+            now_unix()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let bak_json = r#"{"gameFolder":"C:\\FakeGame"}"#;
+        fs::write(dir.join("settings.json.bak"), bak_json).unwrap();
+
+        let missing = load_settings(&dir);
+        assert_eq!(missing.game_folder(), None);
+
+        fs::write(dir.join("settings.json"), "{ not valid json").unwrap();
+        let corrupt = load_settings(&dir);
+        assert_eq!(corrupt.game_folder(), Some(r"C:\FakeGame"));
+
+        let _ = fs::remove_dir_all(&dir);
     }
 }
